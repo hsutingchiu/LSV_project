@@ -1,0 +1,7 @@
+c Generic solver-interface example; not a Boolean matching encoding.
+c Hard: x1 OR x2. Soft: NOT x1 (weight 3), NOT x2 (weight 2).
+c Optimum: x1=false, x2=true; unsatisfied soft weight = 2.
+p wcnf 2 3 6
+6 1 2 0
+3 -1 0
+2 -2 0

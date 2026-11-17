@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.tools/
+.verification-*/
+build/
+aig_output/
+maxsat_output/
+
