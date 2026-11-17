@@ -97,6 +97,27 @@ void Formula::write_wcnf(const std::filesystem::path& path) const {
     }
 }
 
+void Formula::write_cnf(const std::filesystem::path& path) const {
+    if (!soft_.empty()) {
+        throw std::invalid_argument("Cannot write plain CNF when soft clauses exist; use write_wcnf");
+    }
+    std::ofstream stream(path);
+    if (!stream) {
+        throw std::runtime_error("Cannot write CNF: " + path.string());
+    }
+    stream << "p cnf " << variables_ << ' ' << hard_.size() << '\n';
+    for (const auto& clause : hard_) {
+        for (const auto literal : clause) {
+            stream << literal << ' ';
+        }
+        stream << "0\n";
+    }
+    stream.close();
+    if (!stream) {
+        throw std::runtime_error("Failed while writing CNF: " + path.string());
+    }
+}
+
 Formula Formula::read_wcnf(const std::filesystem::path& path) {
     std::ifstream stream(path);
     if (!stream) {

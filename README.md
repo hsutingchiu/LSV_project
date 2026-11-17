@@ -1,6 +1,6 @@
 # LSV Project：Boolean Matching
 
-主要 C++ 程式目前提供 **AIG 準備 + Partial MaxSAT solver 介面**。Open-WBO 已下載並編譯，執行方式及 API 請看 [MaxSAT 主程式與 solver 介面](docs/MAXSAT_README.md)。Matching 的變數與 constraints 尚未加入。
+主要 C++ 程式目前提供 **AIG→CNF 電路 hard clauses + Partial MaxSAT solver 介面**。電路編碼與執行指令請看 [AIG→CNF 第一部分 hard clauses](docs/AIG_CNF_README.md)，solver API 請看 [MaxSAT 主程式與 solver 介面](docs/MAXSAT_README.md)。跨電路 matching 的變數與 constraints 尚未加入。
 
 ```bash
 make

@@ -37,6 +37,9 @@ public:
     void write_wcnf(const std::filesystem::path& path) const;
     static Formula read_wcnf(const std::filesystem::path& path);
 
+    // 普通 DIMACS CNF。只允許沒有 soft clauses 的公式，避免默默遺失目標函式。
+    void write_cnf(const std::filesystem::path& path) const;
+
     // 獨立檢查 solver model：所有 hard 必須成立，回傳被違反 soft 的權重總和。
     Weight evaluate(const Model& model) const;
 

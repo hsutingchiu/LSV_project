@@ -1,6 +1,6 @@
 # C++ 主程式與 Partial MaxSAT 介面
 
-本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。**尚未加入 Boolean matching 的變數、constraints、目標函式或 matching 解碼。**
+本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。現在已加入[第一部分：兩個 AIG 的電路邏輯 hard clauses](AIG_CNF_README.md)；跨電路 matching 變數／constraints、soft 目標函式與 matching 解碼仍待定義。
 
 選用 Open-WBO 是因為它本身為 C++，支援 weighted / unweighted partial MaxSAT，並有標準 WCNF 輸入和文字結果介面。這裡使用 OLL 後端（`-algorithm=4`）；RC2 也是以 OLL 為基礎的另一個 solver，兩者不是相同實作。後續可以替換 adapter，主程式不需直接依賴 Open-WBO 內部 classes。
 
@@ -39,9 +39,9 @@ Open-WBO 上游 Makefile 依賴當前目錄，因此腳本先 `cd` 再 `make`。
   --out-dir maxsat_output/case04
 ```
 
-此模式接上先前的 AIG 轉換功能，將兩份電路讀入 C++ `Aig`，並將 `.aig` / `.aag` 寫入 `maxsat_output/case04/aig/`。之後的 encoder 可以直接使用 `converted[0].aig` 與 `converted[1].aig`。
+此模式將兩份電路讀入 C++ `Aig`，將 `.aig` / `.aag` 寫入 `maxsat_output/case04/aig/`，再產生 `circuits.cnf`、`circuits.wcnf` 與 `circuit_variables.tsv`。兩份電路共用一份 Formula，但使用獨立的 SAT variables；所有電路邏輯 clauses 都是 hard constraints。
 
-因為 matching 變數及 constraints 尚未定義，此模式只印出 `PREPARED`，**不呼叫 MaxSAT solver，也不產生 matching 檔案**。`src/main.cpp` 中已用中文註解標示後續接上 encoder、solver、decoder 的位置。
+如果已經有 binary AIGER，可以直接使用 `--encode-aig CIRCUIT_1.aig CIRCUIT_2.aig --out-dir DIR`。這兩種模式印出 `ENCODED`，**不呼叫 MaxSAT solver，也不產生 matching 檔案**。`src/main.cpp` 中已標示繼續加入 matching constraints、solver、decoder 的位置。
 
 ## 主程式模式二：測試 solver 介面
 
@@ -136,6 +136,7 @@ API 行為：
 - `add_hard_clause(literals)`：必須成立的 OR clause；空 hard clause 表示無解。
 - `add_soft_clause(weight, literals)`：希望成立的 OR clause，weight 必須為正整數。空 soft clause 永遠不成立，其 weight 必定計入 cost。
 - `write_wcnf(path)` / `read_wcnf(path)`：匯出／讀取 `p wcnf variables clauses top` 格式。
+- `write_cnf(path)`：輸出普通 DIMACS CNF；只允許完全沒有 soft clauses 的公式。
 - `evaluate(model)`：獨立檢查 model 是否滿足所有 hard clauses，並重新計算被違反的 soft weight 總和。
 - `Solver::solve(...)`：抽象 solver 介面，回傳狀態、cost、model、是否逾時、執行時間與產物路徑。
 
@@ -154,7 +155,7 @@ MaxSAT cost 是「被違反 soft clauses 的權重總和」，目標是**最小�
 | `Unsatisfiable` | hard clauses 無法同時滿足 | 無 |
 | `Unknown` | 未取得可驗證的解或證明，例如逾時 | 無 |
 
-主程式 exit code：`0` 為準備完成、求得最佳解或完成 UNSAT 判定；`2` 為 FEASIBLE / UNKNOWN；`1` 為格式、檔案、工具或 solver 回傳錯誤。可由輸出的 `Status` 區分完成的結果。
+主程式 exit code：`0` 為電路編碼完成、求得最佳解或完成 UNSAT 判定；`2` 為 FEASIBLE / UNKNOWN；`1` 為格式、檔案、工具或 solver 回傳錯誤。可由輸出的 `Status` 區分求解結果。
 
 Adapter 檢查 Open-WBO 的 `s` / `o` / `v` 與 process exit code 是否一致，並對 model 重新檢查每個 hard clause、重新計算 cost。solver 沒有使用的變數可能不出現在 model；介面先補 false，只有補完後仍通過完整公式與 cost 檢查才接受。最佳性與 UNSAT 證明信任 solver，尚未加入 proof certificate 驗證。
 
@@ -166,7 +167,8 @@ Adapter 檢查 Open-WBO 的 `s` / `o` / `v` 與 process exit code 是否一致�
 
 | 檔案 | 工作 |
 | --- | --- |
-| `src/main.cpp` | `bmatch` 主程式、AIG preparation、WCNF 求解模式 |
+| `src/main.cpp` | `bmatch` 主程式、AIG→CNF preparation、WCNF 求解模式 |
+| `include/aig_cnf.hpp` / `src/aig_cnf.cpp` | 電路邏輯 hard clauses 與 AIG→SAT 變數對照 |
 | `include/maxsat.hpp` | 公式、clause、solver、result 的 C++ 介面 |
 | `src/maxsat_formula.cpp` | 變數分配、clause 驗證、WCNF 讀寫、model/cost 檢查 |
 | `src/maxsat_solver.cpp` | Open-WBO adapter、子程序、時限、狀態與 model 解析 |
