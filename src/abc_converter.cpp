@@ -117,7 +117,7 @@ std::string log_tail(const fs::path& path) {
 
 std::array<ConversionResult, 2> convert_circuits(
     const fs::path& circuit_1, const fs::path& circuit_2,
-    const fs::path& output_directory, const std::string& abc_executable) {
+    const fs::path& output_directory, const std::string& abc_executable, bool keep_artifacts) {
     const std::array<fs::path, 2> sources = {fs::absolute(circuit_1), fs::absolute(circuit_2)};
     for (const auto& source : sources) {
         if (!fs::is_regular_file(source)) {
@@ -126,9 +126,9 @@ std::array<ConversionResult, 2> convert_circuits(
     }
     const auto executable = executable_path(abc_executable);
     const auto output = fs::absolute(output_directory);
-    fs::create_directories(output);
+    if (keep_artifacts) fs::create_directories(output);
     // 保護來源檔，即使使用者把來源放在輸出目錄，或誤用相同檔名。
-    for (const auto& source : sources) {
+    if (keep_artifacts) for (const auto& source : sources) {
         for (const auto& stem : {"circuit_1", "circuit_2"}) {
             for (const auto& suffix : {".aig", ".aag", ".abc.log"}) {
                 const auto target = output / (std::string(stem) + suffix);
@@ -158,13 +158,14 @@ std::array<ConversionResult, 2> convert_circuits(
         }
         const auto log_name = stem + ".abc.log";
         const int status = run_abc(executable, work.path, script_name, log_name);
-        fs::copy_file(work.path / log_name, output / log_name, fs::copy_options::overwrite_existing);
+        if (keep_artifacts) fs::copy_file(work.path / log_name, output / log_name, fs::copy_options::overwrite_existing);
         // 部分 ABC command 失敗時 process 仍回傳 0，所以也要檢查產物。
         const auto binary = work.path / (stem + ".aig");
         if (status != 0 || !fs::is_regular_file(binary)) {
             throw std::runtime_error("ABC conversion failed for " + sources[i].string() +
-                                     " (exit " + std::to_string(status) + "). See " +
-                                     (output / log_name).string() + "\n" + log_tail(work.path / log_name));
+                                     " (exit " + std::to_string(status) + ")." +
+                                     (keep_artifacts ? " See " + (output / log_name).string() : "") +
+                                     "\n" + log_tail(work.path / log_name));
         }
         auto aig = Aig::read_binary(binary);
         // write_aiger -s 應保存每個 PI/PO 名稱；缺少名稱會使後續 matching 不可靠。
@@ -176,11 +177,12 @@ std::array<ConversionResult, 2> convert_circuits(
             }
         }
         const auto ascii = work.path / (stem + ".aag");
-        aig.write_ascii(ascii);
-        results[i] = {output / binary.filename(), output / ascii.filename(), std::move(aig)};
+        if (keep_artifacts) aig.write_ascii(ascii);
+        results[i] = {keep_artifacts ? output / binary.filename() : fs::path{},
+                      keep_artifacts ? output / ascii.filename() : fs::path{}, std::move(aig)};
     }
     // 兩份都成功後才覆寫 AIG 產物，避免第二份失敗時發布第一份新 graph。
-    for (const auto& result : results) {
+    if (keep_artifacts) for (const auto& result : results) {
         fs::copy_file(work.path / result.binary_path.filename(), result.binary_path,
                       fs::copy_options::overwrite_existing);
         fs::copy_file(work.path / result.ascii_path.filename(), result.ascii_path,

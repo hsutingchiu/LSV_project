@@ -4,47 +4,6 @@
 #include <stdexcept>
 
 namespace lsv {
-namespace {
-
-// Aig 可由使用者直接建立，故 encoder 不只信任 binary reader。
-// 先完整驗證，再修改 Formula，避免錯誤 graph 留下部分 clauses。
-void validate_aig(const Aig& aig) {
-    if (static_cast<std::uint64_t>(aig.inputs.size()) + aig.gates.size() != aig.max_variable) {
-        throw std::invalid_argument("AIG encoder expects dense node ids: M = inputs + AND gates");
-    }
-    if ((!aig.input_names.empty() && aig.input_names.size() != aig.inputs.size()) ||
-        (!aig.output_names.empty() && aig.output_names.size() != aig.outputs.size())) {
-        throw std::invalid_argument("AIG port names and port literals have different lengths");
-    }
-    std::vector<bool> defined(static_cast<std::size_t>(aig.max_variable) + 1, false);
-    defined[0] = true;  // AIG 常數節點。
-    const auto define = [&](Literal literal) {
-        const auto node = literal >> 1;
-        if (literal == 0 || (literal & 1U) != 0 || node > aig.max_variable || defined[node]) {
-            throw std::invalid_argument("AIG contains an invalid or duplicate node definition");
-        }
-        defined[node] = true;
-    };
-    const auto require_defined = [&](Literal literal) {
-        const auto node = literal >> 1;
-        if (node > aig.max_variable || !defined[node]) {
-            throw std::invalid_argument("AIG contains an undefined or non-topological fanin/output");
-        }
-    };
-    for (const auto literal : aig.inputs) {
-        define(literal);
-    }
-    for (const auto& gate : aig.gates) {
-        require_defined(gate.first);
-        require_defined(gate.second);
-        define(gate.output);
-    }
-    for (const auto literal : aig.outputs) {
-        require_defined(literal);
-    }
-}
-
-}  // namespace
 
 maxsat::Literal AigCnfEncoding::literal(lsv::Literal aig_literal) const {
     const auto node = aig_literal >> 1;
@@ -64,7 +23,7 @@ AigCnfEncoding encode_aig(const Aig& aig, maxsat::Formula& formula) {
             static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
         throw std::overflow_error("AIG CNF exceeds the MaxSAT variable/clause limits");
     }
-    validate_aig(aig);
+    aig.validate();  // 完整驗證後才修改 Formula。
     AigCnfEncoding result;
     result.hard_clause_begin = formula.hard_clauses().size();
     result.node_variables.reserve(static_cast<std::size_t>(added_variables));

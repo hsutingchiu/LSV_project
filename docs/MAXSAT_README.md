@@ -1,6 +1,6 @@
 # C++ 主程式與 Partial MaxSAT 介面
 
-本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。現在已加入[第一部分：兩個 AIG 的電路邏輯 hard clauses](AIG_CNF_README.md)；跨電路 matching 變數／constraints、soft 目標函式與 matching 解碼仍待定義。
+本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。[兩個 AIG 的電路 hard clauses](AIG_CNF_README.md) 與 `reference/match.pdf` 的 matching formulation 都已加入；完整 MaxSAT/SAT flow、structural support 和執行指令請看 [MATCHING_README.md](MATCHING_README.md)。本文件說明通用 solver 介面與單獨匯出電路 CNF 的模式。
 
 選用 Open-WBO 是因為它本身為 C++，支援 weighted / unweighted partial MaxSAT，並有標準 WCNF 輸入和文字結果介面。這裡使用 OLL 後端（`-algorithm=4`）；RC2 也是以 OLL 為基礎的另一個 solver，兩者不是相同實作。後續可以替換 adapter，主程式不需直接依賴 Open-WBO 內部 classes。
 
@@ -41,7 +41,7 @@ Open-WBO 上游 Makefile 依賴當前目錄，因此腳本先 `cd` 再 `make`。
 
 此模式將兩份電路讀入 C++ `Aig`，將 `.aig` / `.aag` 寫入 `maxsat_output/case04/aig/`，再產生 `circuits.cnf`、`circuits.wcnf` 與 `circuit_variables.tsv`。兩份電路共用一份 Formula，但使用獨立的 SAT variables；所有電路邏輯 clauses 都是 hard constraints。
 
-如果已經有 binary AIGER，可以直接使用 `--encode-aig CIRCUIT_1.aig CIRCUIT_2.aig --out-dir DIR`。這兩種模式印出 `ENCODED`，**不呼叫 MaxSAT solver，也不產生 matching 檔案**。`src/main.cpp` 中已標示繼續加入 matching constraints、solver、decoder 的位置。
+如果已經有 binary AIGER，可以直接使用 `--encode-aig CIRCUIT_1.aig CIRCUIT_2.aig --out-dir DIR`。這兩種模式印出 `ENCODED`，**不呼叫 MaxSAT solver，也不產生 matching 檔案**。搜尋 matching 請使用 `--match` 或 `--match-aig`。
 
 ## 主程式模式二：測試 solver 介面
 
@@ -126,7 +126,7 @@ if (result.status == mx::Status::Optimal) {
     auto optimum_cost = *result.cost;
     bool first = result.value(x1);
     bool second = result.value(x2);
-    // 之後依使用者指定的變數意義解碼；目前沒有 matching decoder。
+    // 通用 API 取得 model；Boolean matching 的解碼實作位於 matching_formula.cpp。
 }
 ```
 
@@ -144,7 +144,7 @@ API 行為：
 
 Weight 使用 64-bit unsigned 儲存，但為配合 Open-WBO 的 signed cost/parser，總 soft weight 限制為 `INT64_MAX - 1`。匯出時 `top = total_soft_weight + 1`，hard clauses 的 weight 設為 `top`。Reader 支援舊式 WCNF、整行 `c` 註解及跨行 clauses；不處理新版 `h` 格式或 `.gz`。
 
-MaxSAT cost 是「被違反 soft clauses 的權重總和」，目標是**最小化**。若要以滿足 soft weight 表達，則為 `total_soft_weight - cost`。它尚未對應到本競賽的 matching points / score，需等建模定義後再接上。
+MaxSAT cost 是「被違反 soft clauses 的權重總和」，目標是**最小化**。若要以滿足 soft weight 表達，則為 `total_soft_weight - cost`。在 `match.pdf` 的 matching formulation 中，每個 alpha/beta 的 weight 是 1，因此最佳解的 `points = m1 + m2 - cost`；任意通用 WCNF 的 cost 則由其自身 objective 決定。
 
 ## 狀態、檢查與限制
 

@@ -1,11 +1,16 @@
 # LSV Project：Boolean Matching
 
-主要 C++ 程式目前提供 **AIG→CNF 電路 hard clauses + Partial MaxSAT solver 介面**。電路編碼與執行指令請看 [AIG→CNF 第一部分 hard clauses](docs/AIG_CNF_README.md)，solver API 請看 [MaxSAT 主程式與 solver 介面](docs/MAXSAT_README.md)。跨電路 matching 的變數與 constraints 尚未加入。
+主要 C++ 程式已依 `reference/match.pdf` 實作 **structural support → Partial MaxSAT mapping → SAT miter → 反例 learning**，略過 preprocess。完整 formulation、執行指令與輸出請看 [Matching flow 說明](docs/MATCHING_README.md)。電路編碼請看 [AIG→CNF](docs/AIG_CNF_README.md)，通用 solver API 請看 [MaxSAT 介面](docs/MAXSAT_README.md)。
 
 ```bash
 make
-./build/bmatch --solve-wcnf examples/maxsat_demo.wcnf
+./build/bmatch ProblemA_testcase/release/case01/input \
+  --abc /home/justin/abc/abc --out-dir maxsat_output/match_case01
 ```
+
+直接讀競賽的 `input` 檔，兩份電路的相對路徑以該檔所在目錄為準，bus 資訊目前只讀過、不參與建模。也可以使用競賽的兩參數形式 `./build/bmatch <input> <output>` 指定 matching 輸出位置。
+
+預設每次只留下 `result.txt` 與驗證成功的 `matching.out`；ABC、SAT、MaxSAT 的暫存檔用完立即清除。需要公式、反例、support 和各輪 solver logs 時，加上 `--keep-artifacts`。先前執行留下的歷史資料仍保留。
 
 新增的 C++ 實作從 **Verilog → AIG** 開始。請先看 [C++ AIG 轉換工具說明](docs/AIG_README.md)，其中有編譯、執行指令及 AIG 資料結構介紹。
 

@@ -27,6 +27,9 @@ struct Aig {
     std::vector<std::string> input_names;
     std::vector<std::string> output_names;
 
+    // 檢查 dense node ids、PI/AND 定義及拓樸順序，供 CNF 與 support 共用。
+    void validate() const;
+
     // 讀取 ABC write_aiger -s 產生的 binary AIGER；拒絕 latches / properties。
     static Aig read_binary(const std::filesystem::path& path);
 

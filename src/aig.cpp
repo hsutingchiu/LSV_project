@@ -52,6 +52,39 @@ std::uint32_t delta(std::istream& stream) {
 
 }  // namespace
 
+void Aig::validate() const {
+    if (static_cast<std::uint64_t>(inputs.size()) + gates.size() != max_variable ||
+        max_variable > std::numeric_limits<Literal>::max() / 2) {
+        throw std::invalid_argument("AIG expects dense node ids: M = inputs + AND gates");
+    }
+    if ((!input_names.empty() && input_names.size() != inputs.size()) ||
+        (!output_names.empty() && output_names.size() != outputs.size())) {
+        throw std::invalid_argument("AIG port names and port literals have different lengths");
+    }
+    std::vector<bool> defined(static_cast<std::size_t>(max_variable) + 1, false);
+    defined[0] = true;
+    const auto define = [&](Literal literal) {
+        const auto node = literal >> 1;
+        if (literal == 0 || (literal & 1U) != 0 || node > max_variable || defined[node]) {
+            throw std::invalid_argument("AIG contains an invalid or duplicate node definition");
+        }
+        defined[node] = true;
+    };
+    const auto require_defined = [&](Literal literal) {
+        const auto node = literal >> 1;
+        if (node > max_variable || !defined[node]) {
+            throw std::invalid_argument("AIG contains an undefined or non-topological fanin/output");
+        }
+    };
+    for (const auto input : inputs) define(input);
+    for (const auto& gate : gates) {
+        require_defined(gate.first);
+        require_defined(gate.second);
+        define(gate.output);
+    }
+    for (const auto output : outputs) require_defined(output);
+}
+
 Aig Aig::read_binary(const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {

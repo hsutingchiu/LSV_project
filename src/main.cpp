@@ -1,11 +1,14 @@
 #include "abc_converter.hpp"
 #include "aig_cnf.hpp"
 #include "maxsat.hpp"
+#include "matching.hpp"
+#include "contest_input.hpp"
 
 #include <array>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,13 +18,22 @@ namespace {
 
 void usage() {
     std::cout << "Usage:\n"
+              << "  bmatch INPUT [MATCH_OUTPUT] [--abc PATH] [matching options]\n"
+              << "  bmatch --input INPUT [--output MATCH_OUTPUT] [matching options]\n"
               << "  bmatch --prepare CIRCUIT_1.v CIRCUIT_2.v [--abc PATH] [--out-dir DIR]\n"
               << "  bmatch --encode-aig CIRCUIT_1.aig CIRCUIT_2.aig [--out-dir DIR]\n"
+              << "  bmatch --match CIRCUIT_1.v CIRCUIT_2.v [--abc PATH] [matching options]\n"
+              << "  bmatch --match-aig CIRCUIT_1.aig CIRCUIT_2.aig [matching options]\n"
               << "  bmatch --solve-wcnf FILE [--solver PATH] [--timeout SECONDS] [--out-dir DIR]\n"
               << "\n"
               << "--prepare converts Verilog to AIG and encodes both circuits as hard CNF.\n"
               << "--encode-aig encodes existing binary AIGER files as hard CNF.\n"
-              << "Matching relations and objective are not implemented yet.\n"
+              << "--match / --match-aig implement reference/match.pdf without preprocessing.\n"
+              << "Matching options: --solver PATH --minisat PATH --timeout SECONDS\n"
+              << "                  --max-iterations N (0 = unlimited) --out-dir DIR\n"
+              << "                  --keep-artifacts (retain CNF/WCNF, AIG and detailed logs)\n"
+              << "Circuit paths in INPUT are relative to the INPUT file directory; buses are ignored.\n"
+              << "By default matching keeps only matching.out and result.txt.\n"
               << "--solve-wcnf tests the general Partial MaxSAT solver interface.\n"
               << "Default output: maxsat_output; default timeout: 300 seconds.\n";
 }
@@ -96,12 +108,18 @@ int main(int argc, char** argv) {
     try {
         std::vector<std::string> circuits;
         std::string wcnf;
+        std::filesystem::path contest_input, matching_output;
+        bool keep_artifacts = false;
         std::string abc = std::getenv("ABC") ? std::getenv("ABC") : "abc";
         std::string executable = std::getenv("MAXSAT_SOLVER") ? std::getenv("MAXSAT_SOLVER") :
                                  ".tools/open-wbo/open-wbo_release";
         lsv::maxsat::SolveOptions options;
+        std::string minisat = std::getenv("MINISAT") ? std::getenv("MINISAT") : ".tools/minisat";
+        std::size_t max_iterations = 0;
         bool prepare = false;
         bool encode_aigs = false;
+        bool match = false;
+        bool match_aigs = false;
         bool solve = false;
         for (int i = 1; i < argc; ++i) {
             const std::string argument = argv[i];
@@ -116,8 +134,18 @@ int main(int argc, char** argv) {
                 return 0;
             } else if (argument == "--prepare") {
                 prepare = true;
+            } else if (argument == "--input") {
+                contest_input = value();
+            } else if (argument == "--output") {
+                matching_output = value();
+            } else if (argument == "--keep-artifacts") {
+                keep_artifacts = true;
             } else if (argument == "--encode-aig") {
                 encode_aigs = true;
+            } else if (argument == "--match") {
+                match = true;
+            } else if (argument == "--match-aig") {
+                match_aigs = true;
             } else if (argument == "--solve-wcnf") {
                 solve = true;
                 wcnf = value();
@@ -125,6 +153,14 @@ int main(int argc, char** argv) {
                 abc = value();
             } else if (argument == "--solver") {
                 executable = value();
+            } else if (argument == "--minisat") {
+                minisat = value();
+            } else if (argument == "--max-iterations") {
+                const auto text = value();
+                if (text.find_first_not_of("0123456789") != std::string::npos) throw std::runtime_error("Invalid iteration limit");
+                const auto count = std::stoull(text);
+                if (count > std::numeric_limits<std::size_t>::max()) throw std::runtime_error("Iteration limit out of range");
+                max_iterations = static_cast<std::size_t>(count);
             } else if (argument == "--out-dir") {
                 options.artifact_directory = value();
             } else if (argument == "--timeout") {
@@ -140,25 +176,92 @@ int main(int argc, char** argv) {
                 circuits.push_back(argument);
             }
         }
-        if (static_cast<int>(prepare) + static_cast<int>(encode_aigs) + static_cast<int>(solve) != 1 ||
-            ((prepare || encode_aigs) && circuits.size() != 2) || (solve && !circuits.empty())) {
-            usage();
-            throw std::runtime_error("Choose --prepare / --encode-aig with two circuits OR --solve-wcnf with one formula");
+        // 無 mode 的一至兩個參數遵循競賽用法：bmatch INPUT [MATCH_OUTPUT]。
+        // 舊的 --match C1.v C2.v 及 --match-aig 模式仍可使用。
+        auto modes = static_cast<int>(prepare) + static_cast<int>(encode_aigs) + static_cast<int>(solve) +
+                     static_cast<int>(match) + static_cast<int>(match_aigs) + static_cast<int>(!contest_input.empty());
+        if (modes == 0 && (circuits.size() == 1 || circuits.size() == 2)) {
+            contest_input = circuits[0];
+            if (circuits.size() == 2) {
+                if (!matching_output.empty()) throw std::runtime_error("Matching output specified twice");
+                matching_output = circuits[1];
+            }
+            circuits.clear();
+            modes = 1;
+        } else if (modes == 1 && match && circuits.size() == 1) {
+            contest_input = circuits[0];
+            circuits.clear();
+            match = false;
         }
-        if (prepare || encode_aigs) {
+        if (modes != 1 || (!contest_input.empty() && !circuits.empty()) ||
+            (contest_input.empty() && !solve && circuits.size() != 2) || (solve && !circuits.empty())) {
+            usage();
+            throw std::runtime_error("Choose exactly one mode with the required circuit/formula paths");
+        }
+        if (!contest_input.empty()) {
+            const auto paths = lsv::read_contest_input(contest_input);
+            circuits = {paths[0].string(), paths[1].string()};
+            match = true;
+        }
+        if (!matching_output.empty()) {
+            if (!match && !match_aigs) throw std::runtime_error("--output requires a matching mode");
+            // 防止將競賽 output 誤設為 input 或 circuit 本身（也涵蓋 symlink/hardlink）。
+            std::vector<std::filesystem::path> sources(circuits.begin(), circuits.end());
+            if (!contest_input.empty()) sources.push_back(contest_input);
+            for (const auto& source : sources) {
+                if (std::filesystem::weakly_canonical(source) == std::filesystem::weakly_canonical(matching_output) ||
+                    (std::filesystem::exists(matching_output) && std::filesystem::equivalent(source, matching_output))) {
+                    throw std::runtime_error("Matching output would overwrite an input file: " + matching_output.string());
+                }
+            }
+        }
+        if (prepare || encode_aigs || match || match_aigs) {
             std::array<lsv::Aig, 2> aigs;
-            if (prepare) {
+            if (prepare || match) {
                 auto converted = lsv::convert_circuits(
-                    circuits[0], circuits[1], options.artifact_directory / "aig", abc);
+                    circuits[0], circuits[1], options.artifact_directory / "aig", abc, prepare || keep_artifacts);
                 aigs = {std::move(converted[0].aig), std::move(converted[1].aig)};
             } else {
                 aigs = {lsv::Aig::read_binary(circuits[0]), lsv::Aig::read_binary(circuits[1])};
             }
+            if (match || match_aigs) {
+                // matching.out 需要原始 port 名稱，binary AIGER 必須保留 symbols。
+                for (const auto& aig : aigs) {
+                    const auto check_names = [](const auto& names, std::size_t count) {
+                        if (names.size() != count) throw std::runtime_error("Matching requires AIGER PI/PO symbols; use ABC write_aiger -s");
+                        for (const auto& name : names) {
+                            if (name.empty() || name.find_first_of(" \t\r\n") != std::string::npos)
+                                throw std::runtime_error("Missing/invalid port symbol for matching.out; use ABC write_aiger -s");
+                        }
+                    };
+                    check_names(aig.input_names, aig.inputs.size());
+                    check_names(aig.output_names, aig.outputs.size());
+                }
+                lsv::maxsat::OpenWboSolver mapping_solver(executable);
+                lsv::sat::MiniSatSolver miter_solver(minisat);
+                lsv::MatchingOptions matching_options;
+                matching_options.timeout_seconds = options.timeout_seconds;
+                matching_options.max_iterations = max_iterations;
+                matching_options.artifact_directory = options.artifact_directory;
+                matching_options.keep_artifacts = keep_artifacts;
+                matching_options.matching_output = matching_output;
+                matching_options.progress = &std::cout;
+                const auto result = lsv::match_circuits(aigs, mapping_solver, miter_solver, matching_options);
+                std::cout << "Status: " << (result.status == lsv::MatchingStatus::Matched ? "MATCH_FOUND" :
+                                             result.status == lsv::MatchingStatus::NoMatch ? "NO_MATCH" : "UNKNOWN")
+                          << "\nReason: " << result.reason << "\nIterations: " << result.iterations
+                          << "\nLearned hard clauses: " << result.learned_clauses << '\n';
+                if (result.status == lsv::MatchingStatus::Matched) {
+                    std::cout << "Points: " << result.points << '/' << result.total_outputs
+                              << "\nScore: " << (result.total_outputs == 0 ? 0.0 : 100.0 * result.points / result.total_outputs) << "%"
+                              << "\nOptimal: " << (result.optimal ? "yes" : "no")
+                              << "\nMatching: " << result.matching_path.string() << '\n';
+                }
+                std::cout << "Report: " << (result.directory / "result.txt").string() << '\n';
+                return result.status == lsv::MatchingStatus::Unknown ? 2 : 0;
+            }
             auto problem = lsv::encode_circuit_pair(aigs[0], aigs[1]);
-            // 第一部分：problem.formula 已包含兩份電路的所有 hard clauses。
-            // 後續在此使用 problem.circuits 的 node / PI / PO mapping 加上
-            // 使用者指定的 matching variables、constraints 與 soft objective。
-            // 目前不求解 matching，也不輸出假的 matching 結果。
+            // 保留單獨匯出電路 hard CNF 的模式。完整 mapping/miter loop 位於 matching.cpp。
             std::filesystem::create_directories(options.artifact_directory);
             const auto cnf_path = options.artifact_directory / "circuits.cnf";
             const auto wcnf_path = options.artifact_directory / "circuits.wcnf";
@@ -178,7 +281,7 @@ int main(int argc, char** argv) {
                       << "CNF: " << cnf_path.string() << '\n'
                       << "WCNF: " << wcnf_path.string() << '\n'
                       << "Variable map: " << map_path.string() << '\n'
-                      << "ENCODED: circuit logic only; matching relations/objective are not defined yet.\n";
+                      << "ENCODED: circuit logic only. Use --match / --match-aig to search mappings.\n";
             return 0;
         }
         const auto formula = lsv::maxsat::Formula::read_wcnf(wcnf);

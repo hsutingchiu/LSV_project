@@ -1,0 +1,92 @@
+#pragma once
+
+#include "aig_cnf.hpp"
+#include "aig_support.hpp"
+#include "sat.hpp"
+
+#include <array>
+#include <iosfwd>
+
+namespace lsv {
+
+using VariableMatrix = std::vector<std::vector<maxsat::Variable>>;
+
+struct InputPairVariables {
+    std::size_t first, second;          // Circuit II 的 PI index，first < second。
+    std::vector<maxsat::Variable> r, s; // 依 Circuit I 的 PI index j 排列。
+    maxsat::Variable t, u;
+};
+
+// 與 match.pdf 同名。矩陣第一維是 Circuit II，第二維是 Circuit I。
+// z/o 分別代表 constant 0/1；alpha/beta 分別計算 Circuit II/I 的 matched PO。
+struct MappingVariables {
+    std::size_t circuit1_input_count = 0;
+    VariableMatrix a, b, c, d;
+    std::vector<maxsat::Variable> z, o, alpha, beta;
+    std::vector<InputPairVariables> pairs;
+    std::vector<std::size_t> pair_offsets;
+    const InputPairVariables& pair(std::size_t first, std::size_t second) const;
+};
+
+struct MappingProblem {
+    maxsat::Formula formula;  // F^(i) = H^(i) union S；電路 CNF 位於另一份 miter 公式。
+    MappingVariables variables;
+};
+
+MappingProblem build_mapping_problem(std::size_t n1, std::size_t n2, std::size_t m1, std::size_t m2);
+
+enum class InputBindingKind { Unbound, Input, Zero, One };
+struct InputBinding {
+    InputBindingKind kind = InputBindingKind::Unbound;
+    std::size_t circuit1_index = 0;
+    bool inverted = false;
+};
+struct OutputBinding {
+    bool selected = false;
+    std::size_t circuit1_index = 0;
+    bool inverted = false;
+};
+struct MappingCandidate {
+    std::vector<InputBinding> inputs;
+    std::vector<OutputBinding> outputs;
+    std::size_t points() const; // 每個 selected g_i 加一，每個被使用的 f_j 再加一。
+};
+
+MappingCandidate decode_mapping(const MappingProblem& problem, const maxsat::Model& model);
+maxsat::Formula build_miter(const CircuitPairCnf& circuits, const MappingCandidate& candidate);
+
+struct Counterexample {
+    std::array<std::vector<bool>, 2> inputs, outputs;
+};
+
+// 對所有 (g_i,f_j) 加入 -d_ij OR C（輸出相同），或 -c_ij OR C（輸出不同）。
+// C 僅參考兩個 output 的 structural support，包含 a/b、t/u、z/o。
+std::vector<maxsat::Clause> learn_from_counterexample(
+    const MappingVariables& variables, const std::array<StructuralSupport, 2>& supports,
+    const Counterexample& counterexample);
+
+enum class MatchingStatus { Matched, NoMatch, Unknown };
+struct MatchingOptions {
+    double timeout_seconds = 300.0; // 整個 support/建模/CEGAR 流程的共用時間預算。
+    std::size_t max_iterations = 0; // 0 = 不限制；達上限回報 UNKNOWN。
+    std::filesystem::path artifact_directory = "maxsat_output";
+    bool keep_artifacts = false; // 除錯時才輸出每輪公式、log、support、反例等紀錄。
+    std::filesystem::path matching_output; // 空值使用本次目錄/matching.out。
+    std::ostream* progress = nullptr;
+};
+struct MatchingResult {
+    MatchingStatus status = MatchingStatus::Unknown;
+    bool optimal = false;
+    std::size_t iterations = 0, learned_clauses = 0, points = 0, total_outputs = 0;
+    double seconds = 0;
+    std::string reason;
+    MappingCandidate candidate;
+    std::filesystem::path directory, matching_path;
+};
+
+// 實作 PDF flow：support -> MaxSAT mapping -> SAT miter -> learning -> 重複。
+// 唯有 miter UNSAT 才輸出 matching.out；preprocessing 未加入。
+MatchingResult match_circuits(const std::array<Aig, 2>& aigs, const maxsat::Solver& mapping_solver,
+                             const sat::Solver& miter_solver, const MatchingOptions& options = {});
+
+}  // namespace lsv

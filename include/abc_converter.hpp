@@ -20,6 +20,7 @@ std::array<ConversionResult, 2> convert_circuits(
     const std::filesystem::path& circuit_1,
     const std::filesystem::path& circuit_2,
     const std::filesystem::path& output_directory,
-    const std::string& abc_executable);
+    const std::string& abc_executable,
+    bool keep_artifacts = true); // false 時只回傳記憶體中的 AIG，path 欄位為空。
 
 }  // namespace lsv

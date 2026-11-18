@@ -2,7 +2,7 @@
 
 `include/aig_cnf.hpp` / `src/aig_cnf.cpp` 將兩份 AIG 的電路邏輯加入同一份 `maxsat::Formula`。**此 encoder 新增的 clauses 全部是 hard constraints。**
 
-目前只包含電路本身的邏輯；兩個電路的 PI 保持獨立且自由，沒有新增跨電路 input/output matching、miter 或 soft objective。
+本文件的 `--prepare` / `--encode-aig` 模式只匯出電路本身的邏輯，兩個電路的 PI 保持獨立且自由。完整 mapping、miter 與 soft objective 已由 `--match` / `--match-aig` 提供，請看 [Matching flow 說明](MATCHING_README.md)。
 
 ## 從先前產生的 AIG 執行
 
