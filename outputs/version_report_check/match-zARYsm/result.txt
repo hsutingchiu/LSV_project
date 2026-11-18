@@ -1,0 +1,22 @@
+Status: MATCH_FOUND
+Optimal: yes
+Reason: Optimal MaxSAT candidate verified by UNSAT miter
+Program version: support-size-constraint-v1
+Methods: exact functional support (structural candidates + packed truth table/SAT cofactors); S/P/V/q binary source encoding; Partial MaxSAT mapping; SAT miter; counterexample learning
+Support size constraint: enabled (|SUPPORT(f)| > |SUPPORT(g)| => c=d=false)
+Initial H variables: 293
+Initial H hard clauses: 813
+Functional support: complete
+Support seconds: 0.00618154
+Structural support PI/PO pairs: 22
+Confirmed functional PI/PO pairs: 22
+Support truth table cones: 8
+Support SAT queries: 0
+Output pairs pruned by support size: 5
+c/d variables forced false by support size: 10
+Iterations: 32
+Learned hard clauses: 496
+Points: 8/8
+Score: 100.000000%
+Matching: /mnt/c/justin/LSV_project/outputs/version_report_check/match-zARYsm/matching.out
+Seconds: 2.072269

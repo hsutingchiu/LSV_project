@@ -33,6 +33,7 @@ void usage() {
               << "                  --max-iterations N (0 = unlimited) --out-dir DIR\n"
               << "                  --keep-artifacts (retain CNF/WCNF, AIG and detailed logs)\n"
               << "Circuit paths in INPUT are relative to the INPUT file directory; buses are ignored.\n"
+              << "Matching starts with exact functional support (truth table / SAT).\n"
               << "By default matching keeps only matching.out and result.txt.\n"
               << "--solve-wcnf tests the general Partial MaxSAT solver interface.\n"
               << "Default output: maxsat_output; default timeout: 300 seconds.\n";

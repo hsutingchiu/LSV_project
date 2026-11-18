@@ -14,6 +14,15 @@ namespace lsv {
 namespace fs = std::filesystem;
 namespace {
 
+// 演算法版本集中在此維護；變更 formulation 或啟用的方法時，需同步更新標記與說明。
+// 版本描述的是啟用設定，不以某個案例實際排除幾個 pair 來判斷有無 constraint。
+constexpr char program_version[] = "support-size-constraint-v1";
+constexpr char program_methods[] =
+    "exact functional support (structural candidates + packed truth table/SAT cofactors); "
+    "S/P/V/q binary source encoding; Partial MaxSAT mapping; SAT miter; counterexample learning";
+constexpr char support_size_method[] =
+    "enabled (|SUPPORT(f)| > |SUPPORT(g)| => c=d=false)";
+
 // 外部 solver 需要 CNF/WCNF 和結果檔；讀完 model 就移除整次查詢的暫存。
 // RAII 也涵蓋 timeout 與 exception，不把每輪檔案累積到程式結束才刪。
 template<class Solver>
@@ -36,6 +45,41 @@ std::ofstream output_file(const fs::path& path) {
     return result;
 }
 
+void write_report(const MatchingResult& result) {
+    auto report = output_file(result.directory / "result.txt");
+    report << "Status: " << (result.status == MatchingStatus::Matched ? "MATCH_FOUND" : result.status == MatchingStatus::NoMatch ? "NO_MATCH" : "UNKNOWN")
+           << "\nOptimal: " << (result.optimal ? "yes" : "no") << "\nReason: " << result.reason
+           << "\nProgram version: " << program_version
+           << "\nMethods: " << program_methods
+           << "\nSupport size constraint: " << support_size_method
+           << "\nInitial H variables: " << (result.initial_h_variables ? std::to_string(*result.initial_h_variables) : "N/A")
+           << "\nInitial H hard clauses: " << (result.initial_h_clauses ? std::to_string(*result.initial_h_clauses) : "N/A")
+           << "\nFunctional support: " << (result.support_complete ? "complete" : "incomplete")
+           << "\nSupport seconds: " << result.support_seconds
+           << "\nStructural support PI/PO pairs: " << result.structural_support_pairs
+           << "\nConfirmed functional PI/PO pairs: " << result.functional_support_pairs
+           << "\nSupport truth table cones: " << result.support_truth_table_cones
+           << "\nSupport SAT queries: " << result.support_sat_queries
+           << "\nOutput pairs pruned by support size: " << result.support_size_pruned_pairs
+           << "\nc/d variables forced false by support size: " << 2 * result.support_size_pruned_pairs
+           << "\nIterations: " << result.iterations << "\nLearned hard clauses: " << result.learned_clauses;
+    report << "\nMaxSAT score decrease count: " << result.maxsat_score_drops.size()
+           << "\nMaxSAT score decrease iterations (0-based):";
+    if (result.maxsat_score_drops.empty()) report << " none";
+    for (const auto& drop : result.maxsat_score_drops) report << ' ' << drop.iteration;
+    for (const auto& drop : result.maxsat_score_drops) {
+        report << "\nMaxSAT score decrease at iteration " << drop.iteration << ": "
+               << drop.previous_points << " -> " << drop.points
+               << " (previous result: iteration " << drop.previous_iteration << ')';
+    }
+    if (result.status == MatchingStatus::Matched) {
+        const auto score = result.total_outputs == 0 ? 0.0 : 100.0 * result.points / result.total_outputs;
+        report << "\nPoints: " << result.points << '/' << result.total_outputs << "\nScore: " << std::fixed << std::setprecision(6) << score << "%"
+               << "\nMatching: " << result.matching_path.string();
+    }
+    report << "\nSeconds: " << result.seconds << '\n';
+}
+
 std::string tsv(const std::string& name) {
     std::string result;
     for (const char ch : name) {
@@ -53,7 +97,7 @@ std::string port_name(const std::vector<std::string>& names, std::size_t i, cons
 }
 
 void write_supports(const fs::path& path, const std::array<Aig, 2>& aigs,
-                    const std::array<StructuralSupport, 2>& supports) {
+                    const std::array<OutputSupport, 2>& supports) {
     auto out = output_file(path);
     out << "circuit\toutput_index\toutput_name\tinput_indices\tinput_names\n";
     for (std::size_t c = 0; c < 2; ++c) {
@@ -182,20 +226,57 @@ MatchingResult match_circuits(const std::array<Aig, 2>& aigs, const maxsat::Solv
     result.directory = directory;
     result.total_outputs = aigs[0].outputs.size() + aigs[1].outputs.size();
 
-    // 最先計算 structural support；未執行 PDF 的 preprocessing。
-    const std::array<StructuralSupport, 2> supports{structural_support(aigs[0]), structural_support(aigs[1])};
+    // 先從 structural 候選求精確 functional support，之後的 learning 只使用後者。
+    // 兩個電路與所有 SAT 查詢共用 matching 的剩餘時間；不完整 support 不進入 mapping loop。
+    std::array<OutputSupport, 2> supports;
+    for (std::size_t c = 0; c < 2; ++c) {
+        if (remaining() <= 0) {
+            result.reason = "Overall timeout while computing functional support";
+            result.support_seconds = elapsed(); result.seconds = elapsed();
+            write_report(result);
+            return result;
+        }
+        if (options.progress) *options.progress << "Computing functional support for Circuit " << c + 1 << "..." << std::endl;
+        FunctionalSupportOptions support_options;
+        support_options.timeout_seconds = remaining();
+        support_options.keep_artifacts = options.keep_artifacts;
+        support_options.artifact_directory = result.directory / "support" / ("circuit-" + std::to_string(c + 1));
+        auto exact = functional_support(aigs[c], miter_solver, support_options);
+        result.structural_support_pairs += exact.structural_pairs;
+        result.functional_support_pairs += exact.functional_pairs;
+        result.support_sat_queries += exact.sat_queries;
+        result.support_truth_table_cones += exact.truth_table_cones;
+        result.support_seconds = elapsed();
+        if (!exact.complete()) {
+            result.reason = "Circuit " + std::to_string(c + 1) + ": " + exact.reason;
+            result.seconds = elapsed();
+            write_report(result);
+            return result;
+        }
+        supports[c] = std::move(*exact.support);
+        if (options.progress) *options.progress << "Circuit " << c + 1 << " support: " << exact.functional_pairs
+            << '/' << exact.structural_pairs << " PI/PO pairs; truth table cones=" << exact.truth_table_cones
+            << " SAT queries=" << exact.sat_queries << std::endl;
+    }
+    result.support_complete = true;
     if (options.keep_artifacts) write_supports(result.directory / "supports.tsv", aigs, supports);
-    if (options.progress) *options.progress << "Structural support ready. Artifacts: " << result.directory << std::endl;
+    if (options.progress) *options.progress << "Functional support ready. Results: " << result.directory << std::endl;
     const auto circuits = encode_circuit_pair(aigs[0], aigs[1]);
     if (options.keep_artifacts) circuits.formula.write_cnf(result.directory / "circuits.cnf");
     auto mapping = build_mapping_problem(aigs[0].inputs.size(), aigs[1].inputs.size(),
                                          aigs[0].outputs.size(), aigs[1].outputs.size());
+    // 加在 H^(0)，所有後續 MaxSAT 查詢都保留這些 hard units。
+    result.support_size_pruned_pairs = add_support_size_constraints(mapping, supports);
+    // H^(0) 包含 support 限制，不含 soft clauses 或後續反例產生的 learned clauses。
+    result.initial_h_variables = static_cast<std::size_t>(mapping.formula.variable_count());
+    result.initial_h_clauses = mapping.formula.hard_clauses().size();
     if (options.keep_artifacts) {
         mapping.formula.write_wcnf(result.directory / "mapping_initial.wcnf");
         write_mapping_variables(result.directory / "mapping_variables.tsv", mapping.variables);
     }
     if (options.progress) *options.progress << "Mapping: variables=" << mapping.formula.variable_count()
-        << " hard=" << mapping.formula.hard_clauses().size() << " soft=" << mapping.formula.soft_clauses().size() << std::endl;
+        << " hard=" << mapping.formula.hard_clauses().size() << " soft=" << mapping.formula.soft_clauses().size()
+        << " pruned by support size=" << result.support_size_pruned_pairs << std::endl;
     std::ofstream trace, examples, learned_log;
     if (options.keep_artifacts) {
         trace = output_file(result.directory / "iterations.tsv");
@@ -205,6 +286,7 @@ MatchingResult match_circuits(const std::array<Aig, 2>& aigs, const maxsat::Solv
         examples << "iteration\tcircuit\tkind\tport_index\tvalue\n";
         learned_log << "iteration\tg_index\tf_index\tclause\n";
     }
+    std::optional<std::pair<std::size_t, maxsat::Weight>> previous_maxsat_score;
     while (true) {
         if (remaining() <= 0) { result.reason = "Overall timeout"; break; }
         if (options.max_iterations != 0 && result.iterations >= options.max_iterations) {
@@ -233,6 +315,18 @@ MatchingResult match_circuits(const std::array<Aig, 2>& aigs, const maxsat::Solv
             break;
         }
         const auto candidate = decode_mapping(mapping, solved.model);
+        // 比較 MaxSAT 的 soft objective 得分，不把要最小化的 cost 誤當成得分。
+        // 有 model/cost 才能比較；相同分數仍更新前一次 iteration，首輪不記下降。
+        if (solved.cost) {
+            const auto total = mapping.formula.total_soft_weight();
+            if (*solved.cost > total) throw std::runtime_error("MaxSAT cost exceeds total soft weight");
+            const auto points = total - *solved.cost;
+            if (previous_maxsat_score && points < previous_maxsat_score->second) {
+                result.maxsat_score_drops.push_back({previous_maxsat_score->first, iteration,
+                                                    previous_maxsat_score->second, points});
+            }
+            previous_maxsat_score = std::make_pair(iteration, points);
+        }
         if (options.keep_artifacts) trace << candidate.points() << '\t';
         if (remaining() <= 0) {
             result.reason = "Overall timeout before miter verification";
@@ -295,16 +389,7 @@ MatchingResult match_circuits(const std::array<Aig, 2>& aigs, const maxsat::Solv
     }
     if (options.keep_artifacts) mapping.formula.write_wcnf(result.directory / "mapping_final.wcnf");
     result.seconds = elapsed();
-    auto report = output_file(result.directory / "result.txt");
-    report << "Status: " << (result.status == MatchingStatus::Matched ? "MATCH_FOUND" : result.status == MatchingStatus::NoMatch ? "NO_MATCH" : "UNKNOWN")
-           << "\nOptimal: " << (result.optimal ? "yes" : "no") << "\nReason: " << result.reason
-           << "\nIterations: " << result.iterations << "\nLearned hard clauses: " << result.learned_clauses;
-    if (result.status == MatchingStatus::Matched) {
-        const auto score = result.total_outputs == 0 ? 0.0 : 100.0 * result.points / result.total_outputs;
-        report << "\nPoints: " << result.points << '/' << result.total_outputs << "\nScore: " << std::fixed << std::setprecision(6) << score << "%"
-               << "\nMatching: " << result.matching_path.string();
-    }
-    report << "\nSeconds: " << result.seconds << '\n';
+    write_report(result);
     return result;
 }
 

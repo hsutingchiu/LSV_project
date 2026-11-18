@@ -1,0 +1,15 @@
+Status: MATCH_FOUND
+Optimal: yes
+Reason: Optimal MaxSAT candidate verified by UNSAT miter
+Functional support: complete
+Support seconds: 0.00833736
+Structural support PI/PO pairs: 22
+Confirmed functional PI/PO pairs: 22
+Support truth table cones: 8
+Support SAT queries: 0
+Iterations: 37
+Learned hard clauses: 576
+Points: 8/8
+Score: 100.000000%
+Matching: /mnt/c/justin/LSV_project/outputs/functional_support_case01/match-LEoinG/matching.out
+Seconds: 2.131002

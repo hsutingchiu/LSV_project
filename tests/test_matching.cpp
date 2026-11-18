@@ -175,12 +175,17 @@ std::size_t brute_optimum(const std::array<lsv::Aig,2>& aigs) {
     return best;
 }
 
-void test_formulation_and_learning() {
-    const auto aigs = learning_circuits();
+void test_formulation_and_learning(const lsv::sat::Solver& solver,
+                                   const std::array<lsv::Aig,2>& aigs = learning_circuits()) {
     const auto problem = lsv::build_mapping_problem(2,2,2,2);
     const auto& v = problem.variables;
     require(problem.formula.soft_clauses().size() == 4 && problem.formula.total_soft_weight() == 4, "Wrong alpha/beta objective");
-    std::array<lsv::StructuralSupport,2> supports{lsv::structural_support(aigs[0]),lsv::structural_support(aigs[1])};
+    std::array<lsv::OutputSupport,2> supports;
+    for (std::size_t c=0;c<2;++c) {
+        auto exact=lsv::functional_support(aigs[c],solver);
+        require(exact.complete(),"Learning test did not obtain exact functional support");
+        supports[c]=std::move(*exact.support);
+    }
     std::vector<std::vector<mx::Clause>> learned;
     for (unsigned bits = 0; bits < 16; ++bits) learned.push_back(lsv::learn_from_counterexample(v,supports,valuation(aigs,bits)));
     std::size_t checked = 0;
@@ -240,7 +245,7 @@ void test_formulation_and_learning() {
     rejects([&]{problem.formula.evaluate(illegal);},"Input AMO missing");
     illegal = mapping_model(problem,candidate(0,0)); illegal[v.c[0][0]] = illegal[v.d[0][1]] = 1;
     rejects([&]{problem.formula.evaluate(illegal);},"Output AMO missing");
-    std::cout << "[PASS] " << checked << " mappings: objective, one-to-many, S/P/V/q and t/u, sound learning\n";
+    std::cout << "[PASS] " << checked << " mappings: objective, S/P/V/q and t/u, sound learning with functional support\n";
 }
 
 mx::Formula hard_only(const mx::Formula& f) {
@@ -248,6 +253,41 @@ mx::Formula hard_only(const mx::Formula& f) {
     for (int i = 0; i < f.variable_count(); ++i) result.new_variable();
     for (const auto& clause : f.hard_clauses()) result.add_hard_clause(clause);
     return result;
+}
+
+void test_support_size_constraints(const lsv::sat::Solver& solver,const fs::path& dir) {
+    auto problem=lsv::build_mapping_problem(2,2,3,3);
+    std::array<lsv::OutputSupport,2> supports;
+    supports[0].outputs={{},{0},{0,1}};
+    supports[1].outputs={{},{0},{0,1}};
+    const auto before=problem.formula.hard_clauses().size();
+    const auto variables=problem.formula.variable_count();
+    const auto soft=problem.formula.soft_clauses().size();
+    const auto weight=problem.formula.total_soft_weight();
+    const auto pruned=lsv::add_support_size_constraints(problem,supports);
+    require(pruned==3 && problem.formula.hard_clauses().size()==before+2*pruned,"Wrong number of support size hard units");
+    require(problem.formula.variable_count()==variables && problem.formula.soft_clauses().size()==soft &&
+            problem.formula.total_soft_weight()==weight,"Support size filtering changed variables/objective");
+    mx::SolveOptions options; options.artifact_directory=dir; options.timeout_seconds=5;
+    for (std::size_t i=0;i<3;++i) for (std::size_t j=0;j<3;++j) {
+        for (const auto selector:{problem.variables.c[i][j],problem.variables.d[i][j]}) {
+            auto forced=hard_only(problem.formula);
+            forced.add_hard_clause({selector});
+            forced.add_hard_clause({problem.variables.alpha[i]});
+            forced.add_hard_clause({problem.variables.beta[j]});
+            const auto result=solver.solve(forced,options);
+            const bool forbidden=supports[0].outputs[j].size()>supports[1].outputs[i].size();
+            require(result.status==(forbidden ? lsv::sat::Status::Unsatisfiable : lsv::sat::Status::Satisfiable),
+                    "Support size filtering has wrong direction/boundary or missed an output phase");
+        }
+    }
+    auto invalid=supports; invalid[1].outputs.pop_back();
+    const auto current=problem.formula.hard_clauses().size();
+    rejects([&]{lsv::add_support_size_constraints(problem,invalid);},"Mismatched support dimensions accepted");
+    require(problem.formula.hard_clauses().size()==current,"Invalid support left partial constraints");
+    auto empty=lsv::build_mapping_problem(0,0,0,0);
+    require(lsv::add_support_size_constraints(empty,{})==0 && empty.formula.hard_clauses().empty(),"Zero-output support filtering failed");
+    std::cout<<"[PASS] support size pruning: both phases, strict direction, equal/empty supports and invalid dimensions\n";
 }
 
 void test_binary_source_encoding(const lsv::sat::Solver& solver,const fs::path& dir) {
@@ -366,6 +406,7 @@ public:
 
 void check_result(const std::array<lsv::Aig,2>& aigs,const lsv::MatchingResult& r) {
     require(r.status==lsv::MatchingStatus::Matched && r.optimal,"Flow did not prove optimum");
+    require(r.support_complete && r.functional_support_pairs<=r.structural_support_pairs,"Flow did not use completed functional support");
     require(valid(aigs,r.candidate),"Final mapping fails exhaustive truth table");
     require(r.points==brute_optimum(aigs),"Flow score differs from brute force optimum");
     require(fs::exists(r.matching_path) && fs::exists(r.directory/"result.txt"),"Missing matching/report");
@@ -468,9 +509,54 @@ void test_flow(const mx::Solver& maxsat,const lsv::sat::Solver& sat,const fs::pa
     const auto aigs=learning_circuits(); FirstCandidate seeded(maxsat);
     const auto r=lsv::match_circuits(aigs,seeded,sat,options); check_result(aigs,r);
     require(r.iterations>1 && r.learned_clauses>0 && r.points==3,"Learning/partial optimum path not exercised");
+    require(r.maxsat_score_drops.size()==1,"Expected one MaxSAT score drop from 4 to 3");
+    const auto& drop=r.maxsat_score_drops.front();
+    require(drop.iteration>0 && drop.previous_iteration+1==drop.iteration &&
+            drop.previous_points==4 && drop.points==3,"Score drop recorded wrong iteration/direction or compared a stale result");
+    std::ifstream drop_report_file(r.directory/"result.txt");
+    const std::string drop_report((std::istreambuf_iterator<char>(drop_report_file)),std::istreambuf_iterator<char>());
+    require(drop_report.find("MaxSAT score decrease iterations (0-based): "+std::to_string(drop.iteration)+"\n")!=std::string::npos &&
+            drop_report.find("MaxSAT score decrease at iteration "+std::to_string(drop.iteration)+": 4 -> 3 (previous result: iteration "+
+                             std::to_string(drop.previous_iteration)+")\n")!=std::string::npos,"Result report omitted score drop details");
+    auto redundant=aigs;
+    lsv::Aig projected; projected.max_variable=5; projected.inputs={2,4};
+    projected.gates={{6,2,4},{8,2,5},{10,7,9}}; projected.outputs={11,10};
+    redundant[1]=named(projected);
+    options.keep_artifacts=true;
+    const auto reduced=lsv::match_circuits(redundant,maxsat,sat,options); check_result(redundant,reduced);
+    require(reduced.structural_support_pairs==5 && reduced.functional_support_pairs==3,"Flow did not remove redundant y1 from support");
+    std::ifstream support_file(reduced.directory/"supports.tsv");
+    const std::string exported((std::istreambuf_iterator<char>(support_file)),std::istreambuf_iterator<char>());
+    require(exported.find("2\t0\tout0\t0\tin0\n")!=std::string::npos &&
+            exported.find("0,1")==std::string::npos,"supports.tsv did not export functional support");
+    // f0=x0*x1 有兩個 functional PI；g0=y0 與 g1=1 都不能對應到 f0。
+    lsv::Aig f,g;
+    f.max_variable=3; f.inputs={2,4}; f.gates={{6,2,4}}; f.outputs={6,0};
+    g.max_variable=2; g.inputs={2,4}; g.outputs={2,1};
+    const std::array<lsv::Aig,2> filtered_aigs{named(f),named(g)};
+    const auto filtered=lsv::match_circuits(filtered_aigs,maxsat,sat,options);
+    check_result(filtered_aigs,filtered);
+    require(filtered.support_size_pruned_pairs==2 && filtered.points==3,"Flow did not prune the unsupported output pairs");
+    const auto initial=mx::Formula::read_wcnf(filtered.directory/"mapping_initial.wcnf");
+    require(filtered.initial_h_variables==static_cast<std::size_t>(initial.variable_count()) &&
+            filtered.initial_h_clauses==initial.hard_clauses().size(),"Initial H statistics differ from initial WCNF");
+    std::ifstream report_file(filtered.directory/"result.txt");
+    const std::string report((std::istreambuf_iterator<char>(report_file)),std::istreambuf_iterator<char>());
+    require(report.find("Initial H variables: "+std::to_string(initial.variable_count())+"\n")!=std::string::npos &&
+            report.find("Initial H hard clauses: "+std::to_string(initial.hard_clauses().size())+"\n")!=std::string::npos &&
+            report.find("Output pairs pruned by support size: 2\n")!=std::string::npos &&
+            report.find("c/d variables forced false by support size: 4\n")!=std::string::npos,
+            "Result report omitted initial H/pruning statistics");
+    const auto ids=lsv::build_mapping_problem(2,2,2,2).variables;
+    for (std::size_t i=0;i<2;++i) for (const auto selector:{ids.c[i][0],ids.d[i][0]}) {
+        require(std::find(initial.hard_clauses().begin(),initial.hard_clauses().end(),mx::Clause{-selector})!=initial.hard_clauses().end(),
+                "Initial WCNF omitted support size hard constraint");
+    }
+    options.keep_artifacts=false;
     options.max_iterations=1; FirstCandidate limit_seed(maxsat);
     const auto limited=lsv::match_circuits(aigs,limit_seed,sat,options);
     require(limited.status==lsv::MatchingStatus::Unknown && limited.matching_path.empty() && !fs::exists(limited.directory/"matching.out"),"Iteration limit exposed an unverified candidate");
+    require(limited.maxsat_score_drops.empty(),"First iteration incorrectly counted as score drop");
     options.max_iterations=0; UnknownSat unknown; FirstCandidate unknown_seed(maxsat);
     const auto stopped=lsv::match_circuits(aigs,unknown_seed,unknown,options);
     require(stopped.status==lsv::MatchingStatus::Unknown && stopped.matching_path.empty(),"UNKNOWN miter accepted as match");
@@ -538,7 +624,19 @@ int main(int argc,char** argv) {
         require(argc==3,"Usage: test_matching OPEN_WBO MINISAT");
         Directory directory;
         mx::OpenWboSolver maxsat(argv[1]); lsv::sat::MiniSatSolver sat(argv[2]);
-        test_support(); test_formulation_and_learning();
+        test_support(); test_formulation_and_learning(sat);
+        // y0*y1 + y0*~y1 = y0：learning 必須省略結構上存在、功能上無關的 y1。
+        auto redundant=learning_circuits();
+        lsv::Aig projected; projected.max_variable=5; projected.inputs={2,4};
+        projected.gates={{6,2,4},{8,2,5},{10,7,9}}; projected.outputs={11,10};
+        redundant[1]=named(projected);
+        test_formulation_and_learning(sat,redundant);
+        // 結構上含 PI，但兩個輸出實為常數：functional support 皆為空。
+        lsv::Aig cancelled; cancelled.max_variable=3; cancelled.inputs={2,4};
+        cancelled.gates={{6,2,3}}; cancelled.outputs={6,7};
+        redundant[1]=named(cancelled);
+        test_formulation_and_learning(sat,redundant);
+        test_support_size_constraints(sat,directory.path/"support size constraints");
         test_binary_source_encoding(sat,directory.path/"binary source encoding");
         test_sat_and_miter(sat,directory.path/"SAT artifacts ; spaces");
         test_flow(maxsat,sat,directory.path/"flow");

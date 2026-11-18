@@ -1,0 +1,16 @@
+Status: UNKNOWN
+Optimal: no
+Reason: MaxSAT returned UNKNOWN without a candidate
+Initial H variables: 1867
+Initial H hard clauses: 6570
+Functional support: complete
+Support seconds: 1.53122
+Structural support PI/PO pairs: 175
+Confirmed functional PI/PO pairs: 175
+Support truth table cones: 13
+Support SAT queries: 41
+Output pairs pruned by support size: 14
+c/d variables forced false by support size: 28
+Iterations: 2230
+Learned hard clauses: 142656
+Seconds: 3601.2

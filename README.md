@@ -1,6 +1,6 @@
 # LSV Project：Boolean Matching
 
-主要 C++ 程式已依新版 `reference/Copy of match (2).pdf` 實作 **structural support → Partial MaxSAT mapping → SAT miter → 反例 learning**，略過 preprocess。Circuit II 的 PI 綁定關係使用 `S/P/V` 和二進位來源編碼 `q` 判定。完整 formulation、執行指令與輸出請看 [Matching flow 說明](docs/MATCHING_README.md)。電路編碼請看 [AIG→CNF](docs/AIG_CNF_README.md)，通用 solver API 請看 [MaxSAT 介面](docs/MAXSAT_README.md)。
+主要 C++ 程式已依新版 `reference/Copy of match (2).pdf` 實作 **functional support → Partial MaxSAT mapping → SAT miter → 反例 learning**，略過 preprocess。Support 先求 structural 候選，再用打包真值表／SAT 精確移除無功能相依的 PI。Circuit II 的 PI 綁定關係使用 `S/P/V` 和二進位來源編碼 `q` 判定。完整 formulation、執行指令與輸出請看 [Matching flow 說明](docs/MATCHING_README.md)。電路編碼請看 [AIG→CNF](docs/AIG_CNF_README.md)，通用 solver API 請看 [MaxSAT 介面](docs/MAXSAT_README.md)。
 
 ```bash
 make
@@ -9,6 +9,8 @@ make
 ```
 
 直接讀競賽的 `input` 檔，兩份電路的相對路徑以該檔所在目錄為準，bus 資訊目前只讀過、不參與建模。也可以使用競賽的兩參數形式 `./build/bmatch <input> <output>` 指定 matching 輸出位置。
+
+初始 mapping 公式會比較每組 Circuit I output f 與 Circuit II output g 的 functional support 大小；若 `|SUPPORT(f)| > |SUPPORT(g)|`，就以 hard clauses 將對應 c/d 都固定為 false。
 
 預設每次只留下 `result.txt` 與驗證成功的 `matching.out`；ABC、SAT、MaxSAT 的暫存檔用完立即清除。需要公式、反例、support 和各輪 solver logs 時，加上 `--keep-artifacts`。先前執行留下的歷史資料仍保留。
 

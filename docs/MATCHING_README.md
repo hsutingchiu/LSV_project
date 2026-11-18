@@ -1,6 +1,6 @@
 # C++ Boolean matching：新版 formulation 的 MaxSAT / SAT flow
 
-程式依新版 [reference/Copy of match (2).pdf](<../reference/Copy of match (2).pdf>) 的 7 頁 formulation 實作。先計算兩個 AIG 的 **structural support**，再重複「Partial MaxSAT 求 mapping → SAT miter 驗證 → 從反例加入 learned hard clauses」。Miter UNSAT 後輸出競賽格式的 matching 與分數。PDF 的 preprocessing 目前略過。
+程式依新版 [reference/Copy of match (2).pdf](<../reference/Copy of match (2).pdf>) 的 7 頁 formulation 實作，並將初始 support 改為 **精確 functional support**：先計算 structural 候選，再用真值表／SAT 檢查功能相依。接著重複「Partial MaxSAT 求 mapping → SAT miter 驗證 → 從反例加入 learned hard clauses」。Miter UNSAT 後輸出競賽格式的 matching 與分數。PDF 的其他 preprocessing 目前略過。
 
 ## 編譯與執行
 
@@ -79,8 +79,10 @@ Support 與公式建構在 C++ 內完成，時間預算會在階段之間檢查�
 
 ```mermaid
 flowchart TD
-    A[兩個 AIG] --> B[計算所有 PO 的 structural support]
-    B --> C[建立 mapping 公式 F = H union S]
+    A[兩個 AIG] --> B0[計算 structural support 候選]
+    B0 --> B[真值表或 SAT 求精確 functional support]
+    B -->|未完成| J[回報 UNKNOWN]
+    B -->|精確完成| C[建立 mapping 公式 F = H union S]
     C --> D[Open-WBO 求最佳 mapping]
     D --> E[固定 mapping 並建立 SAT miter Ψ]
     E --> F{MiniSAT 結果}
@@ -95,7 +97,7 @@ PDF 第 4～5 頁的 `H ∪ S` 只描述 mapping 選擇。先前完成的兩份 
 
 Open-WBO 使用原本的 OLL adapter。MiniSAT 使用新增的 C++ adapter，讀取 hard DIMACS CNF。每次查詢啟動新 solver process；主程式保留並累積 H 中的 learned clauses，solver 的內部 learned clauses 不跨 process 保留。
 
-## Structural support
+## Functional support：先 structural，再精確判定
 
 `structural_support(aig)` 回傳每個 PO 能沿 fanin 路徑到達的 PI **port index** 集合，採用拓樸順序與 bitset 聯集：
 
@@ -104,9 +106,22 @@ Open-WBO 使用原本的 OLL adapter。MiniSAT 使用新增的 C++ adapter，讀
 - AND node `z = a & b`：`support(a) ∪ support(b)`。
 - 反相邊及反相 PO：與未反相時相同。
 
-這是 structural support，沒有分析功能上的相消。例如手動建構的 `x & ~x`，support 仍為 `{x}`。若 ABC 在 strash 時已把它轉成常數，計算的是轉換後 AIG 的結構，因此 support 為空。此步沒有額外做 signature、abstraction 或候選篩選。
+這一階段只限定候選集合。例如手動建構的 `x & ~x`，structural support 仍為 `{x}`。接著 `functional_support(aig, solver)` 逐一判定哪些 PI 真正影響 output。
 
 中間 bitset 的時間與空間約為 `O((M+1) * ceil(n/64))`，M 為 AIG 最大 node id，n 為 PI 數；輸出時轉成排序且不重複的 PI index 列表。
+
+對每個 output 的 fanin cone，使用以下兩種精確方法：
+
+1. **Structural 候選不超過 12 個：打包真值表。**只枚舉該 cone 的候選 PI，用一個 `uint64_t` 同時計算 64 組 assignments，再比較每個 PI 翻轉前後的 output。每個 node 只保留目前批次的 64-bit 值，不為每個 gate 建立完整 truth table。
+2. **超過 12 個：SAT cofactor 比較。**將 cone 壓成只含相關 PI/gates 的 AIG，建立兩份 hard CNF。測試 PI 在左、右副本分別固定為 0、1，其餘 PI 在兩邊相等，並要求兩個 output 不同。SAT 表示存在影響 output 的輸入組合，保留該 PI；UNSAT 才能移除。SAT witness 另經 CNF 檢查及 AIG simulation 重播。
+
+判定式為：`exists x_without_i: f(x_i=0) XOR f(x_i=1) = 1`。因此 `x & ~x` 的 functional support 為空；`(x & y) | (x & ~y)` 的 functional support 為 `{x}`，會移除 y。直接 PI/反相 PI 與沒有任何 structural 候選的 cone 可直接判定。相同 AIG node 的重複／反相 PO 共用結果；fanins 以非遞迴方式走訪，支援很深的 cone。
+
+得到的兩份 **functional support 才會送進 learned clause 建構**。此計算以原電路的獨立 PI 為準，不先套用某一輪 mapping 或 constants。Support API 使用 `OutputSupport` 存放結果，PI index 格式與原本 structural support 相同；既有 `structural_support` API 仍保留供候選分析與比較。
+
+Support 與後面的 mapping/miter 共用 `--timeout`。如果 SAT 回報 UNKNOWN 或總時間已用完，就回報 matching UNKNOWN、`Functional support: incomplete`，不將部分結果或 structural 近似值送去 learning。預設每次 support SAT 查詢讀完結果立即清除暫存檔。需要重現公式時使用 `--keep-artifacts`。
+
+C++ 呼叫者可使用 `FunctionalSupportOptions::truth_table_max_inputs` 調整門檻（預設 12，上限 20；設為 0 可讓含 PI 的非平凡 cone 全部使用 SAT）。`FunctionalSupportResult::support` 只有全部 outputs 精確完成時才有值，`complete()` 可用來檢查；另提供 structural/functional PI-PO pair 數、truth table cone 數與 SAT 查詢數。
 
 ## Mapping variables 與 H、S
 
@@ -132,6 +147,10 @@ forall i: sum_j(a_ij + b_ij) + o_i + z_i <= 1
 forall i: sum_j(c_ij + d_ij) <= 1
 forall i: alpha_i -> OR_j(c_ij, d_ij)
 forall j: beta_j  -> OR_i(c_ij, d_ij)
+
+if |functional_support(f_j)| > |functional_support(g_i)|:
+    NOT c_ij
+    NOT d_ij
 
 S_ij <-> (a_ij OR b_ij)
 a_ij -> NOT P_i
@@ -164,6 +183,12 @@ alpha/beta 依 PDF 使用單向 implication；在 optimal 解中，soft objectiv
 
 來源判定部分的變數數量約為 `O(n1*n2 + n2*w + n2^2*(w+1))`，clauses 約為 `O(n1*n2*(w+1) + n2^2*(w+1))`。相較舊版的每對 PI 再逐一枚舉 n1 個來源，新版每對 PI 只比較 w 個來源 bits 與相位。實際效能仍取決於求解情況；目前未做 preprocess。
 
+兩份 functional support 精確完成後，程式會在第一次 MaxSAT 查詢前，對每個 `|SUPPORT(f_j)| > |SUPPORT(g_i)|` 的 output pair 加入 hard unit clauses `(-c_ij)`、`(-d_ij)`，同時禁止同相與反相 matching。比較方向為 Circuit I 的 f 大於 Circuit II 的 g；大小相等或 f 較小時不套用此限制。使用 functional support，因此常數輸出的大小為 0。這些 clauses 位於 H^(0)，會包含在 `mapping_initial.wcnf` 與後續所有查詢中。
+
+`add_support_size_constraints(mapping, supports)` 回傳被排除的 output pair 數，每個 pair 對應兩條 hard clauses。程式保留 c/d 的原始變數編號與對照表。終端機會顯示排除數量，`result.txt` 則以 `Output pairs pruned by support size` 欄位記錄。
+
+`result.txt` 的 `Initial H variables` 與 `Initial H hard clauses` 是第一次 iteration 前、加入 support 大小限制後的快照。變數數量包含 mapping 的已配置變數與 auxiliary；clause 數只計 H 的 hard clauses，不含 soft clauses、miter 電路 CNF 或後續 learned clauses。若在 support 階段就停止而尚未生成 H，顯示 `N/A`。`Output pairs pruned by support size` 計算被排除的 (g_i,f_j) pair 數；`c/d variables forced false by support size` 則計算被固定為 false 的 c/d 變數總數，為前者的兩倍。
+
 ## Miter Ψ
 
 依第 6 頁，將這一輪 MaxSAT 選出的 selectors 代入：
@@ -188,7 +213,7 @@ SAT 時先檢查 MiniSAT model 滿足整份 CNF，再將 PI 值送入 C++ AIG si
 若反例中 g_i != f_j：  (~c_ij OR C_ij)
 ```
 
-`C_ij` 是以下 literals 的 OR，使用該反例的 PI 值判斷：
+`C_ij` 是以下 literals 的 OR，使用該反例的 PI 值判斷；此處的 `support` 均指前面求出的 functional support：
 
 | 範圍 | 反例條件 | 加入 C 的 literal |
 | --- | --- | --- |
@@ -204,6 +229,10 @@ SAT 時先檢查 MiniSAT model 滿足整份 CNF，再將 PI 值送入 C++ AIG si
 每個 SAT 反例新增 `m1*m2` 條 hard clauses，S 維持相同。程式檢查新增 clauses 至少排除目前候選，避免沒有進展的循環。
 
 ## 輸出檔案與狀態
+
+`result.txt` 的 `MaxSAT score decrease iterations (0-based)` 記錄 MaxSAT 得分比前一次有效結果低的 iteration；得分定義為 `m1+m2-cost`，不是要最小化的 cost。另有下降次數及每次 `舊得分 -> 新得分`、前一次結果的 iteration。首輪不比較，相等不記錄；沒有 model/cost 的 UNKNOWN/UNSAT 不當成零分。記錄在 miter 驗證之前，因此最終因 timeout 或 UNKNOWN 停止時，仍保留已觀察到的下降。沒有下降時顯示 `none`。此摘要預設就會寫入，不需要 `--keep-artifacts`。
+
+每次生成的 `result.txt` 都會記錄 `Program version`、`Methods` 與 `Support size constraint`。目前版本標記為 `support-size-constraint-v1`，使用精確 functional support（structural 候選＋打包真值表／SAT cofactor）、S/P/V/q 二進位來源編碼、Partial MaxSAT mapping、SAT miter、反例 learning，並啟用 support 數量 constraint。即使該案例排除的 pair 數為 0，仍會顯示 constraint 為 enabled；這些欄位描述版本的啟用設定，是否完成各階段則由狀態與統計欄位判斷。版本與方法說明集中在 `src/matching.cpp` 開頭，後續修改演算法時需同步更新。
 
 執行時會印出本次 `match-XXXXXX` 路徑。**預設只保留 `result.txt`，以及驗證成功後的 `matching.out`**；若明確指定 output，matching 寫在指定位置，本次目錄只留下摘要。UNKNOWN 時只留下摘要，不產生未驗證 matching，也不覆寫先前明確指定位置的檔案。
 
@@ -221,7 +250,7 @@ ABC 只在系統暫存目錄產生必要的 `.aig` 與 log，讀回 AIG 後清�
 
 | 檔案 | 內容 |
 | --- | --- |
-| `supports.tsv` | 每個 PO 的 structural support，含兩電路的 port index 與名稱；空集合也保留一列 |
+| `supports.tsv` | 每個 PO 的精確 functional support，含兩電路的 port index 與名稱；空集合也保留一列 |
 | `circuits.cnf` | 兩個 AIG 的電路 hard CNF |
 | `mapping_variables.tsv` | a/b/z/o/c/d/alpha/beta/S/P/V/q/t/u，以及 q_equal/P_equal 的 DIMACS id；AMO counter 的內部 auxiliary 不列出 |
 | `mapping_initial.wcnf` | H^(0) ∪ S |
@@ -231,7 +260,8 @@ ABC 只在系統暫存目錄產生必要的 `.aig` 與 log，讀回 AIG 後清�
 | `learned_clauses.tsv` | 每輪、每個 output pair 的 learned clause；`clause` 欄為 DIMACS literals，以 0 結尾 |
 | `iteration-N/mapping/run-*/` | 當輪 `problem.wcnf` 和 Open-WBO log |
 | `iteration-N/miter/sat-*/` | 當輪 `problem.cnf`、MiniSAT log 和 model |
-| `result.txt` | 狀態、原因、輪數、分數與耗時 |
+| `support/circuit-C/output-O/input-I/sat-*/` | functional support 的 SAT cofactor 公式、log 與 model；使用真值表的 cone 沒有 SAT 檔案 |
+| `result.txt` | 狀態、原因、輪數、分數與耗時；另含 functional support 完成狀態、候選／保留 PI-PO pair 數、真值表／SAT 次數及 support 耗時 |
 | `matching.out` | 僅在 miter UNSAT 後產生；含 INGROUP / OUTGROUP / CONSTGROUP |
 
 `CONSTGROUP` 遵循競賽規定：`+ name` 為常數 **0**，`- name` 為常數 **1**。每個群組只放一個 Circuit I port，並收集其所有 Circuit II ports；沒有綁定的 inputs 不列入。
@@ -246,10 +276,11 @@ Exit code：`0` 為完成（MATCH_FOUND / mapping UNSAT），`2` 為 UNKNOWN，`
 
 ```bash
 make test-matching
+make test-functional-support
 make test ABC=/home/justin/abc/abc
 ```
 
-新增測試包含 structural support 的反相、常數、reconvergence、多個 bitset word；1,225 組 mapping 的 objective 與 learned clauses soundness；S/P/V/q、t/u 等價式，以及未綁定 PI 的自由編碼；405 組來源 pair（n1=0/1/3/4/5），涵蓋多 bit 與非 2 次方來源數；sequential AMO；miter 與獨立真值表比較；完整流程與窮舉最佳分數比較；MiniSAT 格式與 timeout 檢查。
+新增測試包含 structural/functional support 差異、相消／reconvergence、稀疏 PI index、很深的 cone、重複／反相 PO，以及 7/12/13 個候選 PI 的方法切換。60 份隨機 AIG 與獨立逐 PI 翻轉窮舉比較，並交叉檢查 SAT 與真值表。Learning 測試使用三組電路各窮舉 1,225 組 mapping，其中包含功能上無關的 PI 和結構上有 PI 的常數輸出。另涵蓋 S/P/V/q、t/u、405 組來源 pair、sequential AMO、miter、求解流程、UNKNOWN gating、檔案清除和 solver 協定檢查。
 
 另以 case01 執行完整流程，得到 `8/8`，再使用既有 verifier 獨立檢查，確認 100%。驗證自己的輸出時，把下例中的 `match-XXXXXX` 換成本次實際目錄：
 
@@ -264,6 +295,7 @@ python3 verify_matching.py \
 早期 case04 的 60 秒測試得到 UNKNOWN，當時保留了公式與反例。現在要保留同樣的紀錄需加上 `--keep-artifacts`。尚未用本 flow 跑完所有大型 benchmarks。
 
 - `include/aig_support.hpp`、`src/aig_support.cpp`：structural support。
+- `src/functional_support.cpp`：小 cone 打包真值表、大 cone SAT cofactor、結果重用及時間預算。
 - `include/matching.hpp`：mapping 變數、candidate、counterexample 與 flow API。
 - `src/matching_formula.cpp`：H/S、解碼、miter、learned clauses。
 - `src/matching.cpp`：迴圈、反例重播、紀錄、matching 格式與計分。
@@ -272,5 +304,6 @@ python3 verify_matching.py \
 - `include/contest_input.hpp`、`src/contest_input.cpp`：競賽 input 檔與 circuit 路徑解析。
 - `include/temporary_directory.hpp`：每次 solver 查詢的暫存目錄生命週期。
 - `tests/test_matching.cpp`：新流程的 C++ 驗證。
+- `tests/test_functional_support.cpp`：functional support 的獨立真值表／SAT／UNKNOWN 驗證。
 
 各建模步驟附中文註解，並標出與 PDF 的對應關係。

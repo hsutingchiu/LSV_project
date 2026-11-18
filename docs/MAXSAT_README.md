@@ -1,6 +1,6 @@
 # C++ 主程式與 Partial MaxSAT 介面
 
-本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。[兩個 AIG 的電路 hard clauses](AIG_CNF_README.md) 與新版 `reference/Copy of match (2).pdf` 的 matching formulation 都已加入；完整 MaxSAT/SAT flow、structural support 和執行指令請看 [MATCHING_README.md](MATCHING_README.md)。本文件說明通用 solver 介面與單獨匯出電路 CNF 的模式。
+本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。[兩個 AIG 的電路 hard clauses](AIG_CNF_README.md) 與新版 `reference/Copy of match (2).pdf` 的 matching formulation 都已加入；完整 MaxSAT/SAT flow、精確 functional support 和執行指令請看 [MATCHING_README.md](MATCHING_README.md)。本文件說明通用 solver 介面與單獨匯出電路 CNF 的模式。
 
 選用 Open-WBO 是因為它本身為 C++，支援 weighted / unweighted partial MaxSAT，並有標準 WCNF 輸入和文字結果介面。這裡使用 OLL 後端（`-algorithm=4`）；RC2 也是以 OLL 為基礎的另一個 solver，兩者不是相同實作。後續可以替換 adapter，主程式不需直接依賴 Open-WBO 內部 classes。
 

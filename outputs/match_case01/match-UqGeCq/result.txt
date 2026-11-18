@@ -1,0 +1,19 @@
+Status: MATCH_FOUND
+Optimal: yes
+Reason: Optimal MaxSAT candidate verified by UNSAT miter
+Initial H variables: 293
+Initial H hard clauses: 813
+Functional support: complete
+Support seconds: 0.00497349
+Structural support PI/PO pairs: 22
+Confirmed functional PI/PO pairs: 22
+Support truth table cones: 8
+Support SAT queries: 0
+Output pairs pruned by support size: 5
+c/d variables forced false by support size: 10
+Iterations: 32
+Learned hard clauses: 496
+Points: 8/8
+Score: 100.000000%
+Matching: /mnt/c/justin/LSV_project/outputs/match_case01/match-UqGeCq/matching.out
+Seconds: 1.851231

@@ -163,6 +163,35 @@ MappingProblem build_mapping_problem(std::size_t n1, std::size_t n2, std::size_t
     return result;
 }
 
+std::size_t add_support_size_constraints(MappingProblem& problem,
+                                         const std::array<OutputSupport, 2>& supports) {
+    const auto& v = problem.variables;
+    const auto m1 = v.beta.size(), m2 = v.alpha.size();
+    // 先完成維度檢查，避免錯誤 support 在公式中留下部分新增的 clauses。
+    if (supports[0].outputs.size() != m1 || supports[1].outputs.size() != m2 ||
+        v.c.size() != m2 || v.d.size() != m2) {
+        throw std::invalid_argument("Support sizes do not match the mapping output dimensions");
+    }
+    for (std::size_t i = 0; i < m2; ++i) {
+        if (v.c[i].size() != m1 || v.d[i].size() != m1) {
+            throw std::invalid_argument("Invalid c/d matrix dimensions for support constraints");
+        }
+    }
+    std::size_t pruned = 0;
+    for (std::size_t i = 0; i < m2; ++i) {
+        for (std::size_t j = 0; j < m1; ++j) {
+            // c/d 第一維是 Circuit II 的 g_i，第二維是 Circuit I 的 f_j。
+            // 比較 functional support；同相與反相有相同的 support 大小限制。
+            if (supports[0].outputs[j].size() > supports[1].outputs[i].size()) {
+                problem.formula.add_hard_clause({-v.c[i][j]});
+                problem.formula.add_hard_clause({-v.d[i][j]});
+                ++pruned;
+            }
+        }
+    }
+    return pruned;
+}
+
 std::size_t MappingCandidate::points() const {
     std::size_t count = 0;
     std::set<std::size_t> used;
@@ -236,7 +265,7 @@ maxsat::Formula build_miter(const CircuitPairCnf& circuits, const MappingCandida
 }
 
 std::vector<maxsat::Clause> learn_from_counterexample(
-    const MappingVariables& v, const std::array<StructuralSupport, 2>& supports,
+    const MappingVariables& v, const std::array<OutputSupport, 2>& supports,
     const Counterexample& e) {
     if (supports[0].outputs.size() != v.beta.size() || supports[1].outputs.size() != v.alpha.size() ||
         e.inputs[0].size() != v.circuit1_input_count ||
