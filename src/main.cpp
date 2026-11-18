@@ -28,7 +28,7 @@ void usage() {
               << "\n"
               << "--prepare converts Verilog to AIG and encodes both circuits as hard CNF.\n"
               << "--encode-aig encodes existing binary AIGER files as hard CNF.\n"
-              << "--match / --match-aig implement reference/match.pdf without preprocessing.\n"
+              << "--match / --match-aig implement reference/Copy of match (2).pdf without preprocessing.\n"
               << "Matching options: --solver PATH --minisat PATH --timeout SECONDS\n"
               << "                  --max-iterations N (0 = unlimited) --out-dir DIR\n"
               << "                  --keep-artifacts (retain CNF/WCNF, AIG and detailed logs)\n"

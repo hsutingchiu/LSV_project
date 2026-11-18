@@ -1,0 +1,6 @@
+Status: UNKNOWN
+Optimal: no
+Reason: Overall timeout before miter verification
+Iterations: 2339
+Learned hard clauses: 37408
+Seconds: 3600.3

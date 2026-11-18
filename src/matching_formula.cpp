@@ -48,14 +48,22 @@ void equivalent_or(Formula& formula, Variable output, const std::vector<Variable
     for (const auto input : inputs) formula.add_hard_clause({output, -input});
 }
 
-// w <-> ((p AND q) OR (r AND s))：完整六條 CNF，對應 PDF H^(0) 第 5 項。
-void equivalent_or_of_ands(Formula& formula, Variable w, Variable p, Variable q, Variable r, Variable s) {
-    formula.add_hard_clause({w, -p, -q});
-    formula.add_hard_clause({w, -r, -s});
-    formula.add_hard_clause({-w, p, r});
-    formula.add_hard_clause({-w, p, s});
-    formula.add_hard_clause({-w, q, r});
-    formula.add_hard_clause({-w, q, s});
+// output <-> AND(inputs)，允許 inputs 含反相 literal；包含兩個方向。
+void equivalent_and(Formula& formula, Variable output, const Clause& inputs) {
+    Clause reverse{output};
+    for (const auto input : inputs) {
+        formula.add_hard_clause({-output, input});
+        reverse.push_back(-input);
+    }
+    formula.add_hard_clause(std::move(reverse));
+}
+
+// output <-> (first == second)，即 XNOR，供 q 的逐 bit 比較與 P 相位比較使用。
+void equivalent_equal(Formula& formula, Variable output, Variable first, Variable second) {
+    formula.add_hard_clause({-output, -first, second});
+    formula.add_hard_clause({-output, first, -second});
+    formula.add_hard_clause({output, first, second});
+    formula.add_hard_clause({output, -first, -second});
 }
 
 bool value(const maxsat::Model& model, maxsat::Literal literal) {
@@ -84,6 +92,14 @@ MappingProblem build_mapping_problem(std::size_t n1, std::size_t n2, std::size_t
     v.d = new_matrix(f, m2, m1);
     v.alpha = new_vector(f, m2);
     v.beta = new_vector(f, m1);
+    v.s = new_matrix(f, n2, n1);
+    v.p = new_vector(f, n2);
+    v.v = new_vector(f, n2);
+    // 來源採用原程式的 0-based PI index。n1=0/1 時不需要任何編碼 bit；
+    // 空向量的 equality 為 true，但 t/u 仍須由兩個 V 同時成立才能啟用。
+    std::size_t source_bits = 0;
+    for (auto limit = n1 == 0 ? 0 : n1 - 1; limit != 0; limit >>= 1) ++source_bits;
+    v.q = new_matrix(f, n2, source_bits);
 
     // H1：每個 y_i 最多選一個 x_j/反相 x_j/0/1。沒有 at-least-one，允許不綁定。
     for (std::size_t i = 0; i < n2; ++i) {
@@ -106,17 +122,38 @@ MappingProblem build_mapping_problem(std::size_t n1, std::size_t n2, std::size_t
         for (std::size_t i = 0; i < m2; ++i) clause.insert(clause.end(), {v.c[i][j], v.d[i][j]});
         f.add_hard_clause(std::move(clause));
     }
-    // H5/H6：r/s 表示經由同一個 x_j 結合的 y pair；t/u 是各自的 OR。
+    // 新版 H5/H6/H8/H9：分開描述來源、相位、二進位來源編碼及是否有綁定。
+    for (std::size_t i = 0; i < n2; ++i) {
+        for (std::size_t j = 0; j < n1; ++j) {
+            // H5：S_ij <-> (a_ij OR b_ij)。
+            equivalent_or(f, v.s[i][j], {v.a[i][j], v.b[i][j]});
+            // H6：a_ij -> NOT P_i；b_ij -> P_i。未綁定/常數時 P_i 可自由選值。
+            f.add_hard_clause({-v.a[i][j], -v.p[i]});
+            f.add_hard_clause({-v.b[i][j], v.p[i]});
+            // H8：只有選中來源 S_ij 才限制 q_i = binary(j)。未綁定時不固定 q。
+            for (std::size_t bit = 0; bit < source_bits; ++bit) {
+                f.add_hard_clause({-v.s[i][j], ((j >> bit) & 1U) != 0 ? v.q[i][bit] : -v.q[i][bit]});
+            }
+        }
+        auto sources = v.a[i];
+        sources.insert(sources.end(), v.b[i].begin(), v.b[i].end());
+        equivalent_or(f, v.v[i], sources); // H9：V_i <-> OR_j(a_ij,b_ij)，不含 z/o。
+    }
+    // 新版 H7：直接比較來源編碼及 P，不再建立每個 (i,k,j) 的 r/s。
     for (std::size_t i = 0; i < n2; ++i) {
         v.pair_offsets.push_back(v.pairs.size());
         for (std::size_t k = i + 1; k < n2; ++k) {
-            InputPairVariables pair{i, k, new_vector(f, n1), new_vector(f, n1), f.new_variable(), f.new_variable()};
-            for (std::size_t j = 0; j < n1; ++j) {
-                equivalent_or_of_ands(f, pair.r[j], v.a[i][j], v.a[k][j], v.b[i][j], v.b[k][j]);
-                equivalent_or_of_ands(f, pair.s[j], v.a[i][j], v.b[k][j], v.b[i][j], v.a[k][j]);
+            InputPairVariables pair{i, k, new_vector(f, source_bits), f.new_variable(), f.new_variable(), f.new_variable()};
+            for (std::size_t bit = 0; bit < source_bits; ++bit) {
+                equivalent_equal(f, pair.q_equal[bit], v.q[i][bit], v.q[k][bit]);
             }
-            equivalent_or(f, pair.t, pair.r);
-            equivalent_or(f, pair.u, pair.s);
+            equivalent_equal(f, pair.p_equal, v.p[i], v.p[k]);
+            Clause combined{v.v[i], v.v[k]};
+            combined.insert(combined.end(), pair.q_equal.begin(), pair.q_equal.end());
+            combined.push_back(pair.p_equal);
+            equivalent_and(f, pair.t, combined); // 相同來源 + 同相位 + 兩個 V。
+            combined.back() = -pair.p_equal;
+            equivalent_and(f, pair.u, combined); // 相同來源 + 反相位 + 兩個 V。
             v.pairs.push_back(std::move(pair));
         }
     }
@@ -134,7 +171,7 @@ std::size_t MappingCandidate::points() const {
 }
 
 MappingCandidate decode_mapping(const MappingProblem& problem, const maxsat::Model& model) {
-    problem.formula.evaluate(model); // 包含 AMO 及 r/s/t/u 的正確性。
+    problem.formula.evaluate(model); // 包含 AMO 及 S/P/V/q、t/u 的正確性。
     const auto& v = problem.variables;
     MappingCandidate candidate;
     for (std::size_t i = 0; i < v.a.size(); ++i) {

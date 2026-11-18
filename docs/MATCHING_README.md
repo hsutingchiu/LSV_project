@@ -1,6 +1,6 @@
-# C++ Boolean matching：match.pdf 的 MaxSAT / SAT flow
+# C++ Boolean matching：新版 formulation 的 MaxSAT / SAT flow
 
-程式依 [reference/match.pdf](../reference/match.pdf) 的 7 頁 formulation 實作。先計算兩個 AIG 的 **structural support**，再重複「Partial MaxSAT 求 mapping → SAT miter 驗證 → 從反例加入 learned hard clauses」。Miter UNSAT 後輸出競賽格式的 matching 與分數。PDF 的 preprocessing 目前略過。
+程式依新版 [reference/Copy of match (2).pdf](<../reference/Copy of match (2).pdf>) 的 7 頁 formulation 實作。先計算兩個 AIG 的 **structural support**，再重複「Partial MaxSAT 求 mapping → SAT miter 驗證 → 從反例加入 learned hard clauses」。Miter UNSAT 後輸出競賽格式的 matching 與分數。PDF 的 preprocessing 目前略過。
 
 ## 編譯與執行
 
@@ -119,7 +119,10 @@ Open-WBO 使用原本的 OLL adapter。MiniSAT 使用新增的 C++ adapter，讀
 | `c[i][j]` / `d[i][j]` | `g_i = f_j` / `g_i = ~f_j` |
 | `alpha[i]` | `g_i` 出現在 OUTGROUP |
 | `beta[j]` | `f_j` 出現在 OUTGROUP |
-| `r[i,k][j]` / `s[i,k][j]` | `y_i,y_k` 同時映射到 `x_j`，且同相 / 反相，`i < k` |
+| `s[i][j]`（PDF 的 `S_ij`） | `y_i` 的來源為 `x_j`，不區分相位 |
+| `p[i]`（PDF 的 `P_i`） | `y_i` 與其來源的相位相反 |
+| `v[i]`（PDF 的 `V_i`） | `y_i` 映射到某個 `x_j`，不含常數或未綁定 |
+| `q[i][bit]` | `y_i` 所映射的 Circuit I PI index 的二進位編碼，LSB first |
 | `t[i,k]` / `u[i,k]` | `y_i,y_k` 經由某個 `x_j` 結合同相 / 反相 |
 
 `H^(0)` 對應第 4～5 頁：
@@ -130,13 +133,23 @@ forall i: sum_j(c_ij + d_ij) <= 1
 forall i: alpha_i -> OR_j(c_ij, d_ij)
 forall j: beta_j  -> OR_i(c_ij, d_ij)
 
-r_ik^j <-> (a_ij AND a_kj) OR (b_ij AND b_kj)
-s_ik^j <-> (a_ij AND b_kj) OR (b_ij AND a_kj)
-t_ik   <-> OR_j(r_ik^j)
-u_ik   <-> OR_j(s_ik^j)
+S_ij <-> (a_ij OR b_ij)
+a_ij -> NOT P_i
+b_ij -> P_i
+S_ij -> (q_i = binary(j))
+V_i  <-> OR_j(a_ij, b_ij)
+
+t_ik <-> (q_i = q_k) AND (P_i = P_k) AND V_i AND V_k
+u_ik <-> (q_i = q_k) AND (P_i != P_k) AND V_i AND V_k
 ```
 
-每個 `r/s` 的等價式完整展開成 PDF 的六條 CNF；`t/u` 也包含雙向 implication。短 row 使用 pairwise AMO，超過六個 selectors 時使用等價的 sequential counter，降低 clauses 數量。所有這些 clauses 都是 hard。
+新版移除舊的逐來源 `r/s` 變數。`S_ij` 的 OR 等價式展開為三條 CNF；相位使用 `(-a_ij OR -P_i)`、`(-b_ij OR P_i)`。`q_i=q_k` 以每個 bit 的 XNOR auxiliary 表示，`P_i=P_k` 另有一個 XNOR auxiliary，每個 XNOR 使用完整四條 CNF。`t/u` 再與比較結果及 `V_i,V_k` 做雙向 AND 編碼。以上 clauses 全部為 hard，並完整實作新版第 5～9 項。
+
+`q` 使用從 0 開始的 Circuit I PI index，寬度 `w = ceil(log2(n1))`，`q[i][0]` 為最低位。例如 n1=3 時，x0/x1/x2 依序編碼為 00/01/10。選中 S 才限制 q；沒有額外強制未綁定或常數 PI 的 q/P 值，也不限制它們使用未分配的 code（例如 11）。V 的雙向 OR 保證有來源的 PI 必須選中某個 a/b，因此不會用到未分配來源。
+
+n1=0 或 1 時使用 0 個 q bits，空編碼的 equality 定義為 true。n1=0 時所有 V=false，t/u 都必須為 false；n1=1 時只有兩個 PI 都映射到唯一的 x0，t/u 才能依相位成立。**常數或未綁定 PI 的 V=false**，即使 q/P 與另一個 PI 相同，也不會被誤判為同一個來源。
+
+短 row 使用 pairwise AMO，超過六個 selectors 時使用等價的 sequential counter，降低 clauses 數量。
 
 依照 PDF 使用 `<= 1`，**未綁定的 y_i 保持自由**；沒有強制輸入全配對，也沒有對 column 加入一對一限制。同一個 Circuit I input/output 可以對應多個 Circuit II ports。`t/u` 僅描述經由同一個 `x_j` 的結合，不額外輸出沒有 Circuit I port 的 INGROUP。
 
@@ -149,7 +162,7 @@ score = 100 * points / (m1 + m2)
 
 alpha/beta 依 PDF 使用單向 implication；在 optimal 解中，soft objective 會把已配對的 ports 全部計入。程式另由解碼後的 OUTGROUP 統計分數並核對。兩電路都沒有 PO 時，顯示 `0/0` points、score 0%。
 
-Formulation 明確建立所有 `i < k, j` 的 r/s，所以此部分有 `O(n1*n2^2)` 的變數與 clauses；目前未做 preprocess，較大案例可能需要較長時間及較多記憶體。
+來源判定部分的變數數量約為 `O(n1*n2 + n2*w + n2^2*(w+1))`，clauses 約為 `O(n1*n2*(w+1) + n2^2*(w+1))`。相較舊版的每對 PI 再逐一枚舉 n1 個來源，新版每對 PI 只比較 w 個來源 bits 與相位。實際效能仍取決於求解情況；目前未做 preprocess。
 
 ## Miter Ψ
 
@@ -210,7 +223,7 @@ ABC 只在系統暫存目錄產生必要的 `.aig` 與 log，讀回 AIG 後清�
 | --- | --- |
 | `supports.tsv` | 每個 PO 的 structural support，含兩電路的 port index 與名稱；空集合也保留一列 |
 | `circuits.cnf` | 兩個 AIG 的電路 hard CNF |
-| `mapping_variables.tsv` | a/b/z/o/c/d/alpha/beta/r/s/t/u 的 DIMACS id；AMO counter 的內部 auxiliary 不列出 |
+| `mapping_variables.tsv` | a/b/z/o/c/d/alpha/beta/S/P/V/q/t/u，以及 q_equal/P_equal 的 DIMACS id；AMO counter 的內部 auxiliary 不列出 |
 | `mapping_initial.wcnf` | H^(0) ∪ S |
 | `mapping_final.wcnf` | 停止時的 H^(i) ∪ S，包含所有已加入的 learned clauses |
 | `iterations.tsv` | 每輪 MaxSAT status、cost、候選 points、miter status、learning 數量與時間 |
@@ -223,6 +236,8 @@ ABC 只在系統暫存目錄產生必要的 `.aig` 與 log，讀回 AIG 後清�
 
 `CONSTGROUP` 遵循競賽規定：`+ name` 為常數 **0**，`- name` 為常數 **1**。每個群組只放一個 Circuit I port，並收集其所有 Circuit II ports；沒有綁定的 inputs 不列入。
 
+新版 `mapping_variables.tsv` 的欄位是 `variable, kind, i, i_prime, j, bit`（以 tab 分隔）。`q` 與 `q_equal` 的 bit index 位於 `bit` 欄；`q_equal` 表示該 PI pair 的單一來源 bit 是否相等，`P_equal` 表示相位是否相等。它們是 Tseitin auxiliary；沒有舊的 r/s pair 變數。
+
 `MATCH_FOUND` 且 `Optimal: yes` 表示最佳 MaxSAT 候選通過 UNSAT miter；由於 learned clauses 保留正確解，該分數為本 formulation 的全域最佳值。若 solver 僅提供 feasible 候選，通過 UNSAT miter 可回傳正確 matching，但標記 `Optimal: no`。逾時、輪數上限、SAT/MaxSAT UNKNOWN 都不會把未驗證候選當成 matching。
 
 Exit code：`0` 為完成（MATCH_FOUND / mapping UNSAT），`2` 為 UNKNOWN，`1` 為輸入、工具或資料格式錯誤。零分最佳 matching 仍回報 MATCH_FOUND；初始 formulation 允許全不配對，所以通常不會發生 mapping hard UNSAT。
@@ -234,7 +249,7 @@ make test-matching
 make test ABC=/home/justin/abc/abc
 ```
 
-新增測試包含 structural support 的反相、常數、reconvergence、多個 bitset word；1,225 組 mapping 的 objective 與 learned clauses soundness；sequential AMO；miter 與獨立真值表比較；完整流程與窮舉最佳分數比較；MiniSAT 格式與 timeout 檢查。
+新增測試包含 structural support 的反相、常數、reconvergence、多個 bitset word；1,225 組 mapping 的 objective 與 learned clauses soundness；S/P/V/q、t/u 等價式，以及未綁定 PI 的自由編碼；405 組來源 pair（n1=0/1/3/4/5），涵蓋多 bit 與非 2 次方來源數；sequential AMO；miter 與獨立真值表比較；完整流程與窮舉最佳分數比較；MiniSAT 格式與 timeout 檢查。
 
 另以 case01 執行完整流程，得到 `8/8`，再使用既有 verifier 獨立檢查，確認 100%。驗證自己的輸出時，把下例中的 `match-XXXXXX` 換成本次實際目錄：
 

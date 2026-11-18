@@ -13,16 +13,21 @@ using VariableMatrix = std::vector<std::vector<maxsat::Variable>>;
 
 struct InputPairVariables {
     std::size_t first, second;          // Circuit II 的 PI index，first < second。
-    std::vector<maxsat::Variable> r, s; // 依 Circuit I 的 PI index j 排列。
+    // 下列兩種 equality 是 Tseitin auxiliary，定義新版 PDF 的來源/相位比較。
+    std::vector<maxsat::Variable> q_equal; // 第 k 項 <-> (q[first][k] == q[second][k])。
+    maxsat::Variable p_equal;            // <-> (p[first] == p[second])。
     maxsat::Variable t, u;
 };
 
-// 與 match.pdf 同名。矩陣第一維是 Circuit II，第二維是 Circuit I。
+// 依 Copy of match (2).pdf：a/b/c/d/s 第一維是 Circuit II，第二維是 Circuit I。
 // z/o 分別代表 constant 0/1；alpha/beta 分別計算 Circuit II/I 的 matched PO。
 struct MappingVariables {
     std::size_t circuit1_input_count = 0;
     VariableMatrix a, b, c, d;
     std::vector<maxsat::Variable> z, o, alpha, beta;
+    VariableMatrix s;                    // S_ij <-> (a_ij OR b_ij)：來源選擇。
+    std::vector<maxsat::Variable> p, v;   // P_i：來源反相；V_i：有映射到某個 x_j。
+    VariableMatrix q;                    // q[i][k]：來源 index 的第 k bit，LSB first。
     std::vector<InputPairVariables> pairs;
     std::vector<std::size_t> pair_offsets;
     const InputPairVariables& pair(std::size_t first, std::size_t second) const;

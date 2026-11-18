@@ -1,0 +1,9 @@
+Status: MATCH_FOUND
+Optimal: yes
+Reason: Optimal MaxSAT candidate verified by UNSAT miter
+Iterations: 37
+Learned hard clauses: 576
+Points: 8/8
+Score: 100.000000%
+Matching: /mnt/c/justin/LSV_project/outputs/formulation_v2_case01/match-hHOau7/matching.out
+Seconds: 1.555974

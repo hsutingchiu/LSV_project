@@ -72,27 +72,33 @@ void write_supports(const fs::path& path, const std::array<Aig, 2>& aigs,
 
 void write_mapping_variables(const fs::path& path, const MappingVariables& v) {
     auto out = output_file(path);
-    out << "variable\tkind\ti\ti_prime\tj\n";
+    out << "variable\tkind\ti\ti_prime\tj\tbit\n";
     const auto matrix = [&](const char* kind, const VariableMatrix& m) {
         for (std::size_t i = 0; i < m.size(); ++i)
-            for (std::size_t j = 0; j < m[i].size(); ++j) out << m[i][j] << '\t' << kind << '\t' << i << "\t-\t" << j << '\n';
+            for (std::size_t j = 0; j < m[i].size(); ++j) out << m[i][j] << '\t' << kind << '\t' << i << "\t-\t" << j << "\t-\n";
     };
     const auto vector = [&](const char* kind, const std::vector<maxsat::Variable>& vars, bool column = false) {
         for (std::size_t i = 0; i < vars.size(); ++i) {
             out << vars[i] << '\t' << kind << '\t';
-            if (column) out << "-\t-\t" << i << '\n'; // beta_j 的 index 屬於 Circuit I。
-            else out << i << "\t-\t-\n";
+            if (column) out << "-\t-\t" << i << "\t-\n"; // beta_j 的 index 屬於 Circuit I。
+            else out << i << "\t-\t-\t-\n";
         }
     };
     matrix("a", v.a); matrix("b", v.b); matrix("c", v.c); matrix("d", v.d);
+    matrix("S", v.s); vector("P", v.p); vector("V", v.v);
     vector("z", v.z); vector("o", v.o); vector("alpha", v.alpha); vector("beta", v.beta, true);
-    for (const auto& pair : v.pairs) {
-        for (std::size_t j = 0; j < pair.r.size(); ++j) {
-            out << pair.r[j] << "\tr\t" << pair.first << '\t' << pair.second << '\t' << j << '\n';
-            out << pair.s[j] << "\ts\t" << pair.first << '\t' << pair.second << '\t' << j << '\n';
+    for (std::size_t i = 0; i < v.q.size(); ++i) {
+        for (std::size_t bit = 0; bit < v.q[i].size(); ++bit) {
+            out << v.q[i][bit] << "\tq\t" << i << "\t-\t-\t" << bit << '\n';
         }
-        out << pair.t << "\tt\t" << pair.first << '\t' << pair.second << "\t-\n";
-        out << pair.u << "\tu\t" << pair.first << '\t' << pair.second << "\t-\n";
+    }
+    for (const auto& pair : v.pairs) {
+        for (std::size_t bit = 0; bit < pair.q_equal.size(); ++bit) {
+            out << pair.q_equal[bit] << "\tq_equal\t" << pair.first << '\t' << pair.second << "\t-\t" << bit << '\n';
+        }
+        out << pair.p_equal << "\tP_equal\t" << pair.first << '\t' << pair.second << "\t-\t-\n";
+        out << pair.t << "\tt\t" << pair.first << '\t' << pair.second << "\t-\t-\n";
+        out << pair.u << "\tu\t" << pair.first << '\t' << pair.second << "\t-\t-\n";
     }
 }
 

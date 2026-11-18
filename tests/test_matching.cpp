@@ -86,6 +86,31 @@ lsv::MappingCandidate candidate(unsigned input_code, unsigned output_code) {
     return result;
 }
 
+// 從獨立的 a/b、P、q 取值補齊衍生變數；P/q 不由這裡改值，
+// 讓測試也能檢查未綁定/常數 input 的任意 payload，以及被綁定時的錯誤 payload。
+void complete_source_relations(const lsv::MappingVariables& v, mx::Model& model) {
+    for (std::size_t i = 0; i < v.a.size(); ++i) {
+        model[v.v[i]] = 0;
+        for (std::size_t j = 0; j < v.a[i].size(); ++j) {
+            model[v.s[i][j]] = model[v.a[i][j]] || model[v.b[i][j]];
+            model[v.v[i]] |= model[v.s[i][j]];
+        }
+    }
+    for (const auto& pair : v.pairs) {
+        bool same_source = true;
+        for (std::size_t bit = 0; bit < pair.q_equal.size(); ++bit) {
+            const bool equal = model[v.q[pair.first][bit]] == model[v.q[pair.second][bit]];
+            model[pair.q_equal[bit]] = equal;
+            same_source &= equal;
+        }
+        const bool same_phase = model[v.p[pair.first]] == model[v.p[pair.second]];
+        model[pair.p_equal] = same_phase;
+        const bool both_matched = model[v.v[pair.first]] && model[v.v[pair.second]];
+        model[pair.t] = both_matched && same_source && same_phase;
+        model[pair.u] = both_matched && same_source && !same_phase;
+    }
+}
+
 mx::Model mapping_model(const lsv::MappingProblem& p, const lsv::MappingCandidate& c) {
     mx::Model model(static_cast<std::size_t>(p.formula.variable_count()) + 1, 0);
     const auto& v = p.variables;
@@ -93,7 +118,11 @@ mx::Model mapping_model(const lsv::MappingProblem& p, const lsv::MappingCandidat
         const auto& b = c.inputs[i];
         if (b.kind == lsv::InputBindingKind::Zero) model[v.z[i]] = 1;
         if (b.kind == lsv::InputBindingKind::One) model[v.o[i]] = 1;
-        if (b.kind == lsv::InputBindingKind::Input) model[b.inverted ? v.b[i][b.circuit1_index] : v.a[i][b.circuit1_index]] = 1;
+        if (b.kind == lsv::InputBindingKind::Input) {
+            model[b.inverted ? v.b[i][b.circuit1_index] : v.a[i][b.circuit1_index]] = 1;
+            model[v.p[i]] = b.inverted;
+            for (std::size_t bit = 0; bit < v.q[i].size(); ++bit) model[v.q[i][bit]] = (b.circuit1_index >> bit) & 1U;
+        }
     }
     for (std::size_t i = 0; i < c.outputs.size(); ++i) {
         const auto& b = c.outputs[i];
@@ -101,14 +130,7 @@ mx::Model mapping_model(const lsv::MappingProblem& p, const lsv::MappingCandidat
         model[b.inverted ? v.d[i][b.circuit1_index] : v.c[i][b.circuit1_index]] = 1;
         model[v.alpha[i]] = model[v.beta[b.circuit1_index]] = 1;
     }
-    for (const auto& pair : v.pairs) {
-        for (std::size_t j = 0; j < pair.r.size(); ++j) {
-            const auto i = pair.first, k = pair.second;
-            model[pair.r[j]] = (model[v.a[i][j]] && model[v.a[k][j]]) || (model[v.b[i][j]] && model[v.b[k][j]]);
-            model[pair.s[j]] = (model[v.a[i][j]] && model[v.b[k][j]]) || (model[v.b[i][j]] && model[v.a[k][j]]);
-            model[pair.t] |= model[pair.r[j]]; model[pair.u] |= model[pair.s[j]];
-        }
-    }
+    complete_source_relations(v,model);
     return model;
 }
 
@@ -181,19 +203,44 @@ void test_formulation_and_learning() {
         }
         ++checked;
     }
-    // 獨立檢查 PDF 中 r/s/t/u 每個方向都受約束。
+    // 獨立檢查 S/V、逐 bit equality、phase equality 及 t/u 的每個方向。
     for (unsigned in = 0; in < 49; ++in) {
         const auto model = mapping_model(problem,candidate(in,0));
         const auto& pair = v.pair(0,1);
-        auto variables = pair.r; variables.insert(variables.end(),pair.s.begin(),pair.s.end());
-        variables.insert(variables.end(),{pair.t,pair.u});
-        for (const auto var : variables) { auto flipped = model; flipped[var] ^= 1; rejects([&]{problem.formula.evaluate(flipped);}, "Incomplete r/s/t/u equivalence"); }
+        auto variables = pair.q_equal;
+        variables.insert(variables.end(),{pair.p_equal,pair.t,pair.u});
+        for (std::size_t i = 0; i < v.a.size(); ++i) {
+            variables.insert(variables.end(),v.s[i].begin(),v.s[i].end());
+            variables.push_back(v.v[i]);
+        }
+        for (const auto var : variables) { auto flipped = model; flipped[var] ^= 1; rejects([&]{problem.formula.evaluate(flipped);}, "Incomplete source/phase/t/u equivalence"); }
+
+        // 一個 bit 的 q 與一個 P，每個 y 共兩個自由 payload bits，窮舉全部 16 種。
+        // 綁定時只有指定來源及相位可行；未綁定及常數時全部可行，且 t/u 都受 V 保護。
+        const auto c = candidate(in,0);
+        for (unsigned bits = 0; bits < 16; ++bits) {
+            auto varied = model;
+            bool allowed = true;
+            for (std::size_t i = 0; i < 2; ++i) {
+                const bool phase = ((bits >> (2*i)) & 1U) != 0;
+                const auto source = (bits >> (2*i+1)) & 1U;
+                varied[v.p[i]] = phase;
+                varied[v.q[i][0]] = static_cast<std::int8_t>(source);
+                if (c.inputs[i].kind == lsv::InputBindingKind::Input) {
+                    allowed &= phase == c.inputs[i].inverted && source == c.inputs[i].circuit1_index;
+                }
+            }
+            complete_source_relations(v,varied);
+            bool accepted = true;
+            try { problem.formula.evaluate(varied); } catch (const std::runtime_error&) { accepted = false; }
+            require(accepted == allowed, "Source/phase constraints do not match PDF H5-H9");
+        }
     }
     auto illegal = mapping_model(problem,candidate(0,0)); illegal[v.z[0]] = illegal[v.o[0]] = 1;
     rejects([&]{problem.formula.evaluate(illegal);},"Input AMO missing");
     illegal = mapping_model(problem,candidate(0,0)); illegal[v.c[0][0]] = illegal[v.d[0][1]] = 1;
     rejects([&]{problem.formula.evaluate(illegal);},"Output AMO missing");
-    std::cout << "[PASS] " << checked << " mappings: objective, one-to-many, r/s/t/u, sound and effective learning\n";
+    std::cout << "[PASS] " << checked << " mappings: objective, one-to-many, S/P/V/q and t/u, sound learning\n";
 }
 
 mx::Formula hard_only(const mx::Formula& f) {
@@ -201,6 +248,62 @@ mx::Formula hard_only(const mx::Formula& f) {
     for (int i = 0; i < f.variable_count(); ++i) result.new_variable();
     for (const auto& clause : f.hard_clauses()) result.add_hard_clause(clause);
     return result;
+}
+
+void test_binary_source_encoding(const lsv::sat::Solver& solver,const fs::path& dir) {
+    mx::SolveOptions options; options.artifact_directory=dir; options.timeout_seconds=5;
+    std::size_t checked=0;
+    for (const std::size_t n1 : {0U,1U,3U,4U,5U}) {
+        const auto problem=lsv::build_mapping_problem(n1,2,0,0);
+        const auto& v=problem.variables;
+        const std::size_t width=n1<=1 ? 0 : n1<=4 ? 2 : 3;
+        require(v.q.size()==2 && v.q[0].size()==width && v.q[1].size()==width,"Wrong binary source width");
+        std::vector<lsv::InputBinding> bindings{{lsv::InputBindingKind::Unbound,0,false},
+            {lsv::InputBindingKind::Zero,0,false},{lsv::InputBindingKind::One,0,false}};
+        for (std::size_t j=0;j<n1;++j) for (const bool invert : {false,true})
+            bindings.push_back({lsv::InputBindingKind::Input,j,invert});
+        for (const auto& first:bindings) for (const auto& second:bindings) {
+            const std::array<lsv::InputBinding,2> pair{first,second};
+            auto formula=hard_only(problem.formula);
+            for (std::size_t i=0;i<2;++i) {
+                const auto& b=pair[i];
+                const bool matched=b.kind==lsv::InputBindingKind::Input;
+                for (std::size_t j=0;j<n1;++j) {
+                    formula.add_hard_clause({matched && b.circuit1_index==j && !b.inverted ? v.a[i][j] : -v.a[i][j]});
+                    formula.add_hard_clause({matched && b.circuit1_index==j && b.inverted ? v.b[i][j] : -v.b[i][j]});
+                }
+                formula.add_hard_clause({b.kind==lsv::InputBindingKind::Zero ? v.z[i] : -v.z[i]});
+                formula.add_hard_clause({b.kind==lsv::InputBindingKind::One ? v.o[i] : -v.o[i]});
+                if (!matched) {
+                    // 包含 n1 非 2 次方時的無效 source code；V=false 時仍允許這些 bits。
+                    formula.add_hard_clause({v.p[i]});
+                    for (const auto bit:v.q[i]) formula.add_hard_clause({bit});
+                }
+            }
+            const auto result=solver.solve(formula,options);
+            require(result.status==lsv::sat::Status::Satisfiable,"Legal source mapping rejected");
+            for (std::size_t i=0;i<2;++i) {
+                const bool matched=pair[i].kind==lsv::InputBindingKind::Input;
+                require((result.model[v.v[i]]==1)==matched,"V includes free/constant input or omits source");
+                if (!matched) continue;
+                require((result.model[v.p[i]]==1)==pair[i].inverted,"P has wrong polarity");
+                for (std::size_t bit=0;bit<width;++bit)
+                    require((result.model[v.q[i][bit]]==1)==(((pair[i].circuit1_index>>bit)&1U)!=0),"q encodes wrong source");
+            }
+            const auto& p=v.pair(0,1);
+            const bool same_source=first.kind==lsv::InputBindingKind::Input && second.kind==lsv::InputBindingKind::Input && first.circuit1_index==second.circuit1_index;
+            const bool t=same_source && first.inverted==second.inverted;
+            const bool u=same_source && first.inverted!=second.inverted;
+            require((result.model[p.t]==1)==t && (result.model[p.u]==1)==u,"t/u does not match selected sources and phases");
+            if (n1==3 && first.kind==lsv::InputBindingKind::Input && second.kind==lsv::InputBindingKind::Input) {
+                // 兩個 source bits 的比較也必須雙向成立，不能讓 solver 任意選 t/u。
+                formula.add_hard_clause({t ? -p.t : p.t});
+                require(solver.solve(formula,options).status==lsv::sat::Status::Unsatisfiable,"t is not equivalent to source/phase relation");
+            }
+            ++checked;
+        }
+    }
+    std::cout<<"[PASS] "<<checked<<" source pairs: zero/single PI, multibit/non-power-of-two sources, phase and V guards\n";
 }
 
 void test_sat_and_miter(const lsv::sat::Solver& solver, const fs::path& dir) {
@@ -436,6 +539,7 @@ int main(int argc,char** argv) {
         Directory directory;
         mx::OpenWboSolver maxsat(argv[1]); lsv::sat::MiniSatSolver sat(argv[2]);
         test_support(); test_formulation_and_learning();
+        test_binary_source_encoding(sat,directory.path/"binary source encoding");
         test_sat_and_miter(sat,directory.path/"SAT artifacts ; spaces");
         test_flow(maxsat,sat,directory.path/"flow");
         test_retention(maxsat,sat,directory.path/"retention");

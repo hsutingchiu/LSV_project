@@ -1,6 +1,6 @@
 # C++ 主程式與 Partial MaxSAT 介面
 
-本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。[兩個 AIG 的電路 hard clauses](AIG_CNF_README.md) 與 `reference/match.pdf` 的 matching formulation 都已加入；完整 MaxSAT/SAT flow、structural support 和執行指令請看 [MATCHING_README.md](MATCHING_README.md)。本文件說明通用 solver 介面與單獨匯出電路 CNF 的模式。
+本階段已下載及編譯 **Open-WBO**，並新增 C++ `bmatch` 主程式、通用 Partial MaxSAT 公式 API，以及 solver adapter。[兩個 AIG 的電路 hard clauses](AIG_CNF_README.md) 與新版 `reference/Copy of match (2).pdf` 的 matching formulation 都已加入；完整 MaxSAT/SAT flow、structural support 和執行指令請看 [MATCHING_README.md](MATCHING_README.md)。本文件說明通用 solver 介面與單獨匯出電路 CNF 的模式。
 
 選用 Open-WBO 是因為它本身為 C++，支援 weighted / unweighted partial MaxSAT，並有標準 WCNF 輸入和文字結果介面。這裡使用 OLL 後端（`-algorithm=4`）；RC2 也是以 OLL 為基礎的另一個 solver，兩者不是相同實作。後續可以替換 adapter，主程式不需直接依賴 Open-WBO 內部 classes。
 
@@ -144,7 +144,7 @@ API 行為：
 
 Weight 使用 64-bit unsigned 儲存，但為配合 Open-WBO 的 signed cost/parser，總 soft weight 限制為 `INT64_MAX - 1`。匯出時 `top = total_soft_weight + 1`，hard clauses 的 weight 設為 `top`。Reader 支援舊式 WCNF、整行 `c` 註解及跨行 clauses；不處理新版 `h` 格式或 `.gz`。
 
-MaxSAT cost 是「被違反 soft clauses 的權重總和」，目標是**最小化**。若要以滿足 soft weight 表達，則為 `total_soft_weight - cost`。在 `match.pdf` 的 matching formulation 中，每個 alpha/beta 的 weight 是 1，因此最佳解的 `points = m1 + m2 - cost`；任意通用 WCNF 的 cost 則由其自身 objective 決定。
+MaxSAT cost 是「被違反 soft clauses 的權重總和」，目標是**最小化**。若要以滿足 soft weight 表達，則為 `total_soft_weight - cost`。在新版 PDF 的 matching formulation 中，每個 alpha/beta 的 weight 是 1，因此最佳解的 `points = m1 + m2 - cost`；任意通用 WCNF 的 cost 則由其自身 objective 決定。
 
 ## 狀態、檢查與限制
 

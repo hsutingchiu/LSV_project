@@ -1,6 +1,6 @@
 # LSV Project：Boolean Matching
 
-主要 C++ 程式已依 `reference/match.pdf` 實作 **structural support → Partial MaxSAT mapping → SAT miter → 反例 learning**，略過 preprocess。完整 formulation、執行指令與輸出請看 [Matching flow 說明](docs/MATCHING_README.md)。電路編碼請看 [AIG→CNF](docs/AIG_CNF_README.md)，通用 solver API 請看 [MaxSAT 介面](docs/MAXSAT_README.md)。
+主要 C++ 程式已依新版 `reference/Copy of match (2).pdf` 實作 **structural support → Partial MaxSAT mapping → SAT miter → 反例 learning**，略過 preprocess。Circuit II 的 PI 綁定關係使用 `S/P/V` 和二進位來源編碼 `q` 判定。完整 formulation、執行指令與輸出請看 [Matching flow 說明](docs/MATCHING_README.md)。電路編碼請看 [AIG→CNF](docs/AIG_CNF_README.md)，通用 solver API 請看 [MaxSAT 介面](docs/MAXSAT_README.md)。
 
 ```bash
 make
